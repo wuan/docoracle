@@ -877,3 +877,144 @@ def test_dot_lists_convert_to_numbered_markdown():
     assert "  1. Sub-step" in result
     # Block titles (no space after the dot) must not be converted.
     assert ".Block title not a list" in result
+
+
+def _deterministic_doc(
+    content: str,
+    *,
+    page_id: str = "ROOT:pages:guide",
+    file_path: str = "modules/ROOT/pages/guide.adoc",
+    sections: list[dict[str, object]] | None = None,
+) -> Document:
+    return Document(
+        content=content,
+        file_path=file_path,
+        module="ROOT",
+        component="docs",
+        version="1.0",
+        page_id=page_id,
+        title="Guide",
+        component_title=None,
+        page_role=None,
+        sections=sections
+        if sections is not None
+        else [
+            {"title": "Guide", "id": "guide", "level": 1},
+            {"title": "Details", "id": "details", "level": 2},
+        ],
+        metadata={},
+        hierarchy=[],
+    )
+
+
+def test_chunk_ids_are_stable_across_randomized_runs():
+    """Re-chunking the same document yields identical chunk IDs."""
+    content = "# Guide\n\nIntro paragraph.\n\n## Details\n\nSome details here."
+    chunker = Chunker(chunk_size=100, overlap=10)
+    first = chunker.chunk_document(_deterministic_doc(content))
+    second = Chunker(chunk_size=100, overlap=10).chunk_document(_deterministic_doc(content))
+
+    assert len(first) == len(second) >= 2
+    assert [c.chunk_id for c in first] == [c.chunk_id for c in second]
+    # IDs are SHA-256 digests, not random UUIDs.
+    for chunk in first:
+        assert len(chunk.chunk_id) == 64
+        int(chunk.chunk_id, 16)
+
+
+def test_chunk_id_keeps_identity_when_body_changes():
+    """Editing a section body keeps the same chunk ID."""
+    chunker = Chunker(chunk_size=100, overlap=10)
+    before = chunker.chunk_document(
+        _deterministic_doc("# Guide\n\nIntro.\n\n## Details\n\nOriginal body.")
+    )
+    after = chunker.chunk_document(
+        _deterministic_doc("# Guide\n\nIntro.\n\n## Details\n\nEdited body content.")
+    )
+
+    assert [c.chunk_id for c in before] == [c.chunk_id for c in after]
+    assert [c.text for c in before] != [c.text for c in after]
+
+
+def test_chunk_id_changes_when_chunk_moves():
+    """Moving a chunk to another page or section changes its ID."""
+    chunker = Chunker(chunk_size=100, overlap=10)
+    content = "# Guide\n\nIntro.\n\n## Details\n\nDetails body."
+    base = chunker.chunk_document(_deterministic_doc(content))
+
+    moved_page = chunker.chunk_document(
+        _deterministic_doc(
+            content,
+            page_id="ROOT:pages:other",
+            file_path="modules/ROOT/pages/other.adoc",
+        )
+    )
+    assert {c.chunk_id for c in base}.isdisjoint({c.chunk_id for c in moved_page})
+
+    moved_section = chunker.chunk_document(
+        _deterministic_doc(
+            "# Guide\n\nIntro.\n\n## Renamed Section\n\nDetails body.",
+            sections=[
+                {"title": "Guide", "id": "guide", "level": 1},
+                {"title": "Renamed Section", "id": "renamed-section", "level": 2},
+            ],
+        )
+    )
+    base_details = [c for c in base if c.section_id == "details"][0]
+    moved_details = [c for c in moved_section if c.section_title == "Renamed Section"][0]
+    assert base_details.chunk_id != moved_details.chunk_id
+
+
+def test_chunk_text_ids_are_deterministic_and_location_based():
+    chunker = Chunker(chunk_size=20, overlap=5)
+    text = "word " * 40
+    first = chunker.chunk_text(
+        text=text,
+        module="m",
+        component="c",
+        version="1.0",
+        page_id="m:pages:one",
+        section_id="intro",
+    )
+    second = Chunker(chunk_size=20, overlap=5).chunk_text(
+        text=text,
+        module="m",
+        component="c",
+        version="1.0",
+        page_id="m:pages:one",
+        section_id="intro",
+    )
+    moved = chunker.chunk_text(
+        text=text,
+        module="m",
+        component="c",
+        version="1.0",
+        page_id="m:pages:two",
+        section_id="intro",
+    )
+    assert [c.chunk_id for c in first] == [c.chunk_id for c in second]
+    assert {c.chunk_id for c in first}.isdisjoint({c.chunk_id for c in moved})
+
+
+def test_duplicate_generated_chunk_ids_raise_clear_error():
+    """Colliding chunk IDs within one document fail loudly instead of collapsing."""
+    chunker = Chunker(chunk_size=100, overlap=10)
+    document = Document(
+        content="# Same\n\nBody text.",
+        file_path="modules/ROOT/pages/same.adoc",
+        module="ROOT",
+        component="docs",
+        version="1.0",
+        page_id="ROOT:pages:same",
+        title="Same",
+        component_title=None,
+        page_role=None,
+        sections=[
+            {"title": "Same", "id": "same", "level": 1},
+            {"title": "Same", "id": "same", "level": 1},
+        ],
+        metadata={},
+        hierarchy=[],
+    )
+    with pytest.raises(ValueError, match="Duplicate chunk_id"):
+        chunker.chunk_document(document)

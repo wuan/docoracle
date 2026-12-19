@@ -13,8 +13,9 @@ Documents are expected to be Markdown already; AsciiDoc sources are
 converted to Markdown by the loader.
 """
 
+import hashlib
+import json
 import re
-import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +25,48 @@ from .models import Chunk, Document
 
 # tiktoken encoders are not cheap to construct; share one per encoding name.
 _ENCODER_CACHE: dict[str, Any] = {}
+
+
+def derive_chunk_id(
+    *,
+    component: str,
+    version: str,
+    module: str,
+    page_id: str,
+    section_path: list[str] | None,
+    section_id: str | None,
+    chunk_index: int,
+) -> str:
+    """Derive a stable chunk identifier from its source location.
+
+    The location excludes local filesystem paths and random values so the
+    same chunk at the same source location keeps its ID across runs, while
+    moving it to another page, section, or chunk index changes the ID.
+    """
+    location = [
+        component or "",
+        version or "",
+        module or "",
+        page_id or "",
+        list(section_path or []),
+        section_id or "",
+        chunk_index,
+    ]
+    payload = json.dumps(location, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def ensure_unique_chunk_ids(chunks: list[Chunk], *, context: str = "chunking") -> None:
+    """Raise a clear error if two chunks in ``chunks`` share a ``chunk_id``."""
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for chunk in chunks:
+        if chunk.chunk_id in seen:
+            duplicates.add(chunk.chunk_id)
+        seen.add(chunk.chunk_id)
+    if duplicates:
+        ids = ", ".join(sorted(duplicates))
+        raise ValueError(f"Duplicate chunk_id(s) generated during {context}: {ids}")
 
 
 def _get_encoder(name: str) -> Any:
@@ -82,6 +125,7 @@ class Chunker:
             section_chunks = self._chunk_section(section, document, self.chunk_size, self.overlap)
             chunks.extend(section_chunks)  # type: ignore[arg-type]
 
+        ensure_unique_chunk_ids(chunks, context=f"document {document.page_id}")
         return chunks
 
     def _clean_markdown(self, content: str) -> str:
@@ -455,7 +499,15 @@ class Chunker:
         section_path_titles: list[str] | None = None,
     ) -> Chunk:
         """Create a Chunk object with proper metadata including hierarchy."""
-        chunk_id = str(uuid.uuid4())
+        chunk_id = derive_chunk_id(
+            component=document.component,
+            version=document.version,
+            module=document.module,
+            page_id=document.page_id,
+            section_path=section_path,
+            section_id=section_id,
+            chunk_index=chunk_index,
+        )
 
         full_hierarchy = (document.hierarchy or []) + (section_path or [])
 
@@ -511,7 +563,15 @@ class Chunker:
             chunks.append(
                 Chunk(
                     text=chunk_text,
-                    chunk_id=str(uuid.uuid4()),
+                    chunk_id=derive_chunk_id(
+                        component=component,
+                        version=version,
+                        module=module,
+                        page_id=page_id,
+                        section_path=[],
+                        section_id=section_id,
+                        chunk_index=i,
+                    ),
                     module=module,
                     component=component,
                     version=version,
@@ -525,4 +585,5 @@ class Chunker:
                 )
             )
 
+        ensure_unique_chunk_ids(chunks, context=f"text page {page_id}")
         return chunks

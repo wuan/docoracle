@@ -7,8 +7,9 @@ delegates searching to two ``SearchIndex`` implementations: a FAISS-backed
 Rank Fusion (RRF) so the two paths don't need score normalization.
 
 On disk the hybrid searcher owns ``chunks.pkl`` and orchestrates load/save
-of all three files (``chunks.pkl``, ``index.faiss``, ``bm25.pkl``) under a
-single store directory.
+of the store files (``chunks.pkl``, ``index.faiss``, ``bm25.pkl``) under a
+single store directory. The embedding cache sidecar (``embedding_cache.pkl``)
+is loaded alongside them but persisted independently by its owner.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from .bm25_index import BM25Index
+from .embedding_cache import EmbeddingCache
 from .models import Chunk
 from .search_index import ScoredChunk
 from .semantic_index import SemanticIndex
@@ -70,6 +72,7 @@ class HybridSearcher:
 
         self.chunks: list[Chunk] = []
         self._chunk_dict: dict[str, Chunk] = {}
+        self.embedding_cache = EmbeddingCache()
 
     # ------------------------------------------------------------------
     # Canonical chunk management
@@ -106,6 +109,19 @@ class HybridSearcher:
             if len(embeddings) != len(chunks):
                 raise ValueError("embeddings length must match chunks length")
             self.semantic.add(chunks, embeddings)
+
+    def replace_chunks(
+        self,
+        chunks: list[Chunk],
+        embeddings: list[list[float]],
+    ) -> None:
+        """Replace canonical chunks and rebuild both indices from scratch."""
+        if len(chunks) != len(embeddings):
+            raise ValueError("embeddings length must match chunks length")
+        self.chunks = list(chunks)
+        self._chunk_dict = {chunk.chunk_id: chunk for chunk in self.chunks}
+        self.bm25.rebuild(self.chunks)
+        self.semantic.rebuild(self.chunks, embeddings)
 
     # ------------------------------------------------------------------
     # Search
@@ -241,8 +257,17 @@ class HybridSearcher:
             pickle.dump(self.chunks, f)
         if self.semantic.index is not None:
             self.semantic.save(store_path)
+        else:
+            for name in ("index.faiss", "_id_map.pkl"):
+                stale = store_path / name
+                if stale.exists():
+                    stale.unlink()
         if len(self.bm25) > 0:
             self.bm25.save(store_path)
+        else:
+            stale_bm25 = store_path / "bm25.pkl"
+            if stale_bm25.exists():
+                stale_bm25.unlink()
 
     def load(self, store_dir: str) -> bool:
         """Restore from ``store_dir``. Returns True if everything loaded.
@@ -289,4 +314,7 @@ class HybridSearcher:
             self.semantic.load(store_path)
         if (store_path / "bm25.pkl").exists():
             self.bm25.load(store_path)
+        # A missing embedding cache is normal for legacy stores; treat it as
+        # empty so the next synchronization re-embeds into the cache.
+        self.embedding_cache.load(store_path)
         return True

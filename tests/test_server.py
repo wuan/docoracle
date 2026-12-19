@@ -5,12 +5,14 @@ replaced with lightweight fakes so the tests exercise the HTTP layer only:
 request validation, response shapes, error mapping, and caching behavior.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from docoracle.core.config import Config
+from docoracle.core.hybrid_searcher import HybridSearcher
 from docoracle.core.models import Chunk
 from docoracle.server import main as server_main
 from docoracle.server.main import app
@@ -157,42 +159,206 @@ def test_unhandled_exception_returns_logged_500(client: TestClient, fake_parts, 
 # -----------------------------------------------------------------------------
 
 
-def test_ingest_conflicts_without_force(client: TestClient, fake_parts):
-    response = client.post("/ingest", json={})
-    assert response.status_code == 409
-    assert "force=True" in response.json()["detail"]
+class FakeIngestLLM:
+    calls: list[list[str]] = []
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def embed_batch(self, texts, batch_size: int = 32):
+        FakeIngestLLM.calls.append(list(texts))
+        return [[float(len(text)), 1.0, 0.5, 0.25] for text in texts]
 
 
-def test_ingest_force_reruns_pipeline(client: TestClient, fake_parts, monkeypatch):
-    class FakeDoc:
-        def __init__(self):
-            self._chunk = _chunk("ingested")
+class LiveBackend:
+    """Backend reading from the live searcher so /search and /ask see sync updates."""
 
-        def to_chunks(self, chunk_size: int, overlap: int):
-            assert chunk_size > 0
-            return [self._chunk]
+    def __init__(self, searcher: HybridSearcher):
+        self.searcher = searcher
+        self.default_mode = "hybrid"
 
-    class FakeLoader:
-        def __init__(self, root: str):
-            self.root = root
+    def get_related_chunks(self, text: str, k: int = 5, **filters):
+        mode = self.default_mode
+        return self.searcher.search(
+            query=text,
+            query_embedding=[0.0, 0.0, 0.0, 0.0] if mode != "bm25" else None,
+            k=k,
+            filters=filters or None,
+            mode=mode,
+        )
 
-        def load_component(self):
-            return [FakeDoc()]
+    async def ask_detailed_async(self, question: str, **kwargs) -> dict:
+        retrieval = kwargs.get("retrieval") or "bm25"
+        filters = {
+            key: kwargs[key]
+            for key in ("module", "component", "version")
+            if kwargs.get(key) is not None
+        }
+        results = self.searcher.search(
+            query=question,
+            query_embedding=[0.0, 0.0, 0.0, 0.0] if retrieval != "bm25" else None,
+            k=kwargs.get("k") or 5,
+            filters=filters or None,
+            mode=retrieval,
+        )
+        return {
+            "question": question,
+            "answer": "answer",
+            "confidence": 1.0,
+            "citations": [],
+            "reasoning": None,
+            "sources": [result.chunk.page_id for result in results],
+            "chunk_details": [
+                {
+                    "link": result.chunk.get_link(),
+                    "url": None,
+                    "module": result.chunk.module,
+                    "component": result.chunk.component,
+                    "breadcrumb": result.chunk.breadcrumb,
+                    "section_title": result.chunk.section_title,
+                    "text": result.chunk.text,
+                    "sources": result.sources,
+                }
+                for result in results
+            ],
+            "retrieved_count": len(results),
+            "retrieval_mode": retrieval,
+        }
 
-    class FakeLLM:
-        def embed_batch(self, texts, batch_size: int = 32):
-            return [[0.0, 1.0] for _ in texts]
 
-    monkeypatch.setattr(server_main, "AntoraLoader", FakeLoader)
-    monkeypatch.setattr(server_main, "StructuredLLMClient", FakeLLM)
+def _write_antora_component(base: Path, pages: dict[str, str]) -> Path:
+    component = base / "docs"
+    pages_dir = component / "modules" / "ROOT" / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    (component / "antora.yml").write_text("name: docs\nversion: 1.0.0\ntitle: Docs\n")
+    for name, content in pages.items():
+        (pages_dir / name).write_text(content)
+    return component
 
-    response = client.post("/ingest", json={"force": True})
-    assert response.status_code == 200
-    body = response.json()
-    assert body["status"] == "success"
-    assert body["chunks_added"] == 1
-    assert body["total_chunks"] == 3
-    assert fake_parts.searcher.saved_to is not None
+
+def _flatten_calls(calls: list[list[str]]) -> list[str]:
+    return [text for call in calls for text in call]
+
+
+def test_ingest_synchronizes_store_and_updates_live_state(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    component = _write_antora_component(
+        tmp_path,
+        {
+            "alpha.adoc": "= Alpha\n\nALPHA-OLDTOKEN intro.\n\n== Details\n\nAlpha details.\n",
+            "beta.adoc": "= Beta\n\nBETATOKEN intro.\n\n== Details\n\nBeta details.\n",
+        },
+    )
+    store = tmp_path / "store"
+    config = Config()
+    config.vector_store.path = str(store)
+    config.embedding.model = "fake-model"
+    searcher = HybridSearcher()
+    monkeypatch.setattr(server_main, "_config", config)
+    monkeypatch.setattr(server_main, "_searcher", searcher)
+    monkeypatch.setattr(server_main, "_backend", LiveBackend(searcher))
+    monkeypatch.setattr(server_main, "StructuredLLMClient", FakeIngestLLM)
+    FakeIngestLLM.calls.clear()
+
+    first = client.post("/ingest", json={"antora_root": str(component)})
+    assert first.status_code == 200
+    first_body = first.json()
+    total = first_body["total_chunks"]
+    assert first_body["status"] == "success"
+    assert first_body["chunks_added"] == total > 0
+    assert first_body["chunks_embedded"] == total
+    assert first_body["chunks_changed"] == 0
+    assert first_body["chunks_removed"] == 0
+    assert len(_flatten_calls(FakeIngestLLM.calls)) == total
+    assert (store / "embedding_cache.pkl").exists()
+
+    # Re-ingest synchronizes instead of returning 409, making no embedding calls.
+    FakeIngestLLM.calls.clear()
+    second = client.post("/ingest", json={"antora_root": str(component)})
+    assert second.status_code == 200
+    second_body = second.json()
+    assert second_body["chunks_added"] == 0
+    assert second_body["chunks_changed"] == 0
+    assert second_body["chunks_removed"] == 0
+    assert second_body["chunks_embedded"] == 0
+    assert second_body["total_chunks"] == total
+    assert FakeIngestLLM.calls == []
+
+    # Changed page replaces its chunk and is immediately visible to search/ask.
+    alpha_path = component / "modules" / "ROOT" / "pages" / "alpha.adoc"
+    alpha_path.write_text("= Alpha\n\nALPHA-NEWTOKEN intro.\n\n== Details\n\nAlpha details.\n")
+    FakeIngestLLM.calls.clear()
+    changed = client.post("/ingest", json={"antora_root": str(component)})
+    assert changed.status_code == 200
+    changed_body = changed.json()
+    assert changed_body["chunks_changed"] == 1
+    assert changed_body["chunks_embedded"] == 1
+    assert changed_body["chunks_added"] == 0
+    assert changed_body["chunks_removed"] == 0
+    assert changed_body["total_chunks"] == total
+    assert len(_flatten_calls(FakeIngestLLM.calls)) == 1
+
+    search_new = client.post(
+        "/search", json={"text": "ALPHA-NEWTOKEN", "k": 5, "retrieval": "bm25"}
+    )
+    assert search_new.status_code == 200
+    assert any("ALPHA-NEWTOKEN" in hit["text"] for hit in search_new.json())
+    search_old = client.post(
+        "/search", json={"text": "ALPHA-OLDTOKEN", "k": 10, "retrieval": "bm25"}
+    )
+    assert not any("ALPHA-OLDTOKEN" in hit["text"] for hit in search_old.json())
+    ask = client.post("/ask", json={"question": "ALPHA-NEWTOKEN", "k": 5, "retrieval": "bm25"})
+    assert ask.status_code == 200
+    assert any(
+        "ALPHA-NEWTOKEN" in detail["text_preview"] for detail in ask.json()["source_details"]
+    )
+
+    # New page is added and immediately searchable.
+    gamma_path = component / "modules" / "ROOT" / "pages" / "gamma.adoc"
+    gamma_path.write_text("= Gamma\n\nGAMMATOKEN intro.\n\n== Details\n\nGamma details.\n")
+    FakeIngestLLM.calls.clear()
+    added = client.post("/ingest", json={"antora_root": str(component)})
+    assert added.status_code == 200
+    added_body = added.json()
+    assert added_body["chunks_added"] >= 1
+    assert added_body["chunks_embedded"] == added_body["chunks_added"]
+    assert added_body["chunks_changed"] == 0
+    assert added_body["chunks_removed"] == 0
+    total_after_add = added_body["total_chunks"]
+    assert total_after_add == total + added_body["chunks_added"]
+    search_gamma = client.post("/search", json={"text": "GAMMATOKEN", "k": 5, "retrieval": "bm25"})
+    assert any("GAMMATOKEN" in hit["text"] for hit in search_gamma.json())
+
+    # Deleted page is pruned and immediately absent from search.
+    gamma_path.unlink()
+    FakeIngestLLM.calls.clear()
+    removed = client.post("/ingest", json={"antora_root": str(component)})
+    assert removed.status_code == 200
+    removed_body = removed.json()
+    assert removed_body["chunks_removed"] >= 1
+    assert removed_body["chunks_added"] == 0
+    assert removed_body["chunks_changed"] == 0
+    assert removed_body["chunks_embedded"] == 0
+    assert removed_body["total_chunks"] == total_after_add - removed_body["chunks_removed"]
+    assert FakeIngestLLM.calls == []
+    search_gamma_after = client.post(
+        "/search", json={"text": "GAMMATOKEN", "k": 10, "retrieval": "bm25"}
+    )
+    assert not any("GAMMATOKEN" in hit["text"] for hit in search_gamma_after.json())
+    info = client.get("/info").json()
+    assert info["total_chunks"] == removed_body["total_chunks"]
+
+    # force=true bypasses the cache and re-embeds every current chunk.
+    FakeIngestLLM.calls.clear()
+    forced = client.post("/ingest", json={"antora_root": str(component), "force": True})
+    assert forced.status_code == 200
+    forced_body = forced.json()
+    assert forced_body["chunks_added"] == 0
+    assert forced_body["chunks_changed"] == 0
+    assert forced_body["chunks_removed"] == 0
+    assert forced_body["chunks_embedded"] == forced_body["total_chunks"]
+    assert len(_flatten_calls(FakeIngestLLM.calls)) == forced_body["total_chunks"]
 
 
 def test_ingest_without_documents_returns_404(client: TestClient, fake_parts, monkeypatch):

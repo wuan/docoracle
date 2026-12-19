@@ -330,6 +330,14 @@ class BM25Index:
         # Rebuild BM25 over the full accumulated corpus. Cheap at our scale.
         self._bm25 = BM25Okapi(self._tokenized_corpus, k1=self.k1, b=self.b)  # type: ignore[arg-type]
 
+    def rebuild(self, chunks: list[Chunk]) -> None:
+        """Replace the index with one built from exactly ``chunks``."""
+        self._bm25 = None
+        self._chunk_ids = []
+        self._tokenized_corpus = []
+        if chunks:
+            self.add(chunks)
+
     def search(
         self,
         query: str,

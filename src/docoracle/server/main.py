@@ -19,8 +19,9 @@ from docoracle.backends.mcp import MCPToolsetManager, build_mcp_toolsets
 from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.config import Config, get_config
 from docoracle.core.hybrid_searcher import VALID_MODES, HybridSearcher
+from docoracle.core.ingestion import IngestionError, NoDocumentsError
+from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
-from docoracle.core.models import Chunk
 
 # Load environment variables from .env file
 load_dotenv()
@@ -173,6 +174,9 @@ class SearchResult(BaseModel):
 class IngestResponse(BaseModel):
     status: str
     chunks_added: int
+    chunks_changed: int = 0
+    chunks_removed: int = 0
+    chunks_embedded: int = 0
     total_chunks: int
     message: str | None = None
 
@@ -259,7 +263,7 @@ async def get_info() -> dict[str, Any]:
 
 @app.post("/ingest")
 async def ingest(request: IngestRequest) -> IngestResponse:
-    """Ingest AsciiDoc modules into the hybrid store."""
+    """Synchronize the hybrid store with the current AsciiDoc modules."""
     config = _get_config()
 
     chunk_size: int = request.chunk_size or config.embedding.chunk_size
@@ -267,40 +271,44 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     store_path = Path(config.vector_store.path)
 
     searcher = get_searcher()
-
-    if not request.force and len(searcher) > 0:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Store already has {len(searcher)} chunks. Use force=True to re-ingest.",
-        )
-
     loader = AntoraLoader(request.antora_root)
-    documents = loader.load_component()
+    llm_client: StructuredLLMClient | None = None
 
-    if not documents:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No documents found at {request.antora_root}",
+    def _embed(texts: list[str]) -> list[list[float]]:
+        nonlocal llm_client
+        if llm_client is None:
+            llm_client = StructuredLLMClient()
+        return llm_client.embed_batch(texts, batch_size=32)
+
+    try:
+        result = ingest_store(
+            loader=loader,
+            store_dir=store_path,
+            searcher=searcher,
+            embed_fn=_embed,
+            model=config.embedding.model,
+            chunk_size=chunk_size,
+            overlap=overlap,
+            force=request.force,
         )
-
-    all_chunks: list[Chunk] = []
-    all_texts: list[str] = []
-    for doc in documents:
-        chunks = doc.to_chunks(chunk_size=chunk_size, overlap=overlap)  # type: ignore[arg-type]
-        all_chunks.extend(chunks)
-        all_texts.extend([c.text for c in chunks])
-
-    llm_client = StructuredLLMClient()
-    embeddings = llm_client.embed_batch(all_texts, batch_size=32)
-
-    searcher.add_chunks(all_chunks, embeddings)
-    searcher.save(str(store_path))
+    except NoDocumentsError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except IngestionError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     return IngestResponse(
         status="success",
-        chunks_added=len(all_chunks),
-        total_chunks=len(searcher),
-        message=f"Ingested {len(documents)} documents, {len(all_chunks)} chunks",
+        chunks_added=result.added,
+        chunks_changed=result.changed,
+        chunks_removed=result.removed,
+        chunks_embedded=result.embedded,
+        total_chunks=result.total_chunks,
+        message=(
+            f"Synchronized {result.documents_loaded} documents, "
+            f"{result.total_chunks} chunks (added {result.added}, "
+            f"changed {result.changed}, removed {result.removed}, "
+            f"embedded {result.embedded})"
+        ),
     )
 
 

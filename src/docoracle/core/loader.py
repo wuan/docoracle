@@ -44,6 +44,9 @@ class AntoraLoader:
         Returns:
             List of Document objects
         """
+        self.components_loaded = []
+        self.component_sources = []
+
         # Try to detect and parse playbook
         playbook_path = self._find_playbook()
 
@@ -189,7 +192,6 @@ class AntoraLoader:
                 # Load documents from this component
                 docs = self._load_component_from_dir(component_dir)
                 all_documents.extend(docs)
-                self.components_loaded.append(component_name)
             else:
                 print(
                     f"Warning: Component '{component_name}' not found locally. "
@@ -227,6 +229,8 @@ class AntoraLoader:
 
             # Load component config
             self._load_antora_config()
+            if self.component_name and self.component_name not in self.components_loaded:
+                self.components_loaded.append(self.component_name)
 
             documents: list[Document] = []
             modules_dir = component_dir / "modules"

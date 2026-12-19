@@ -13,8 +13,10 @@ from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.bm25_index import BM25Index
 from docoracle.core.config import Config, get_config
 from docoracle.core.hybrid_searcher import HybridSearcher
+from docoracle.core.ingestion import NoDocumentsError, chunk_documents
+from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
-from docoracle.core.models import Chunk
+from docoracle.core.models import Chunk, Document
 from docoracle.core.search_index import ScoredChunk
 
 # Load environment variables from .env file
@@ -101,7 +103,11 @@ def cli(ctx: click.Context, config: str, debug: bool) -> None:
 @click.option("--antora-root", default=None, help="Path to Antora project root")
 @click.option("--chunk-size", default=None, type=int, help="Chunk size in tokens")
 @click.option("--overlap", default=None, type=int, help="Overlap between chunks")
-@click.option("--force", is_flag=True, help="Force re-ingest even if index exists")
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Re-embed all chunks, bypassing the embedding cache",
+)
 @click.option(
     "--test-mode",
     is_flag=True,
@@ -135,24 +141,8 @@ def ingest(
         min_token_length=pydantic_config.retrieval.bm25.min_token_length,
     )
     searcher = HybridSearcher(bm25=bm25)
-    llm_client = StructuredLLMClient(config_path)
 
-    # Check if a store already exists (skip in test mode).
-    if not test_mode and not force and searcher.load(store_path):
-        click.echo(f"Store already exists at {store_path}")
-        click.echo(f"Loaded {len(searcher)} chunks")
-        click.confirm("Continue and add to existing index?", abort=True)
-
-    click.echo(f"Loading documents from {antora_root}...")
-
-    documents = loader.load_component()
-    click.echo(f"Loaded {len(documents)} documents")
-
-    all_chunks: list[Chunk] = []
-    all_texts: list[str] = []
-
-    for doc in documents:
-        chunks = doc.to_chunks(chunk_size=chunk_size, overlap=overlap)
+    def _report_document(doc: Document, chunks: list[Chunk]) -> None:
         page_path = doc.file_path
         module_prefix = f"modules/{doc.module}/pages/"
         if page_path.startswith(module_prefix):
@@ -161,13 +151,20 @@ def ingest(
         module_label = doc.module if doc.module != "ROOT" else ""
         parts = [collection, module_label, page_path]
         click.echo(f"  Processing: {' > '.join(p for p in parts if p)} - {len(chunks)} chunks")
-        all_chunks.extend(chunks)
-        all_texts.extend([c.text for c in chunks])
 
-    click.echo(f"Created {len(all_chunks)} chunks")
+    click.echo(f"Loading documents from {antora_root}...")
 
-    # Test mode: display all chunks and exit without creating embeddings or updating the store.
     if test_mode:
+        documents = loader.load_component()
+        click.echo(f"Loaded {len(documents)} documents")
+        all_chunks = chunk_documents(
+            documents,
+            chunk_size=chunk_size,
+            overlap=overlap,
+            on_document=_report_document,
+        )
+        click.echo(f"Created {len(all_chunks)} chunks")
+
         click.echo("\n" + "=" * 70)
         click.echo("TEST MODE: Showing all chunks (no embeddings created, no store update)")
         click.echo("=" * 70)
@@ -199,21 +196,38 @@ def ingest(
         )
         return
 
-    click.echo("Generating embeddings...")
-    embeddings = llm_client.embed_batch(all_texts, batch_size=32)
-    click.echo(f"Generated {len(embeddings)} embeddings")
+    if searcher.load(store_path):
+        click.echo(f"Loaded existing store at {store_path} ({len(searcher)} chunks)")
 
-    click.echo("Adding to hybrid store...")
-    searcher.add_chunks(all_chunks, embeddings)
+    llm_client = StructuredLLMClient(config_path)
 
-    click.echo("Saving index...")
-    searcher.save(store_path)
+    try:
+        result = ingest_store(
+            loader=loader,
+            store_dir=store_path,
+            searcher=searcher,
+            embed_fn=llm_client.embed_batch,
+            model=pydantic_config.embedding.model,
+            chunk_size=chunk_size,
+            overlap=overlap,
+            force=force,
+            on_document=_report_document,
+        )
+    except NoDocumentsError as e:
+        click.echo(f"Error: {e}")
+        return
+
+    click.echo(f"Loaded {result.documents_loaded} documents")
 
     click.echo("\nIngestion complete!")
-    click.echo(f"  Total chunks: {len(all_chunks)}")
+    click.echo(f"  Added: {result.added}")
+    click.echo(f"  Changed: {result.changed}")
+    click.echo(f"  Removed: {result.removed}")
+    click.echo(f"  Embedded: {result.embedded}")
+    click.echo(f"  Total chunks: {result.total_chunks}")
     click.echo(f"  Index saved to: {store_path}")
 
-    components_loaded = loader.get_loaded_components()
+    components_loaded = result.components_loaded
     if components_loaded:
         click.echo(f"  Components loaded: {', '.join(components_loaded)}")
 

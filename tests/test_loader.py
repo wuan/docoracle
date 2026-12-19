@@ -140,3 +140,53 @@ def test_extract_title():
     content = "No title here"
     title = loader._extract_title(content)
     assert title is None
+
+
+def test_single_component_tracks_loaded_components(temp_antora_project):
+    loader = AntoraLoader(temp_antora_project)
+    documents = loader.load_component()
+
+    assert len(documents) == 1
+    assert loader.get_loaded_components() == ["test-component"]
+
+
+def test_single_component_tracks_name_without_antora_yml(tmp_path):
+    modules_pages = tmp_path / "fallback-component" / "modules" / "ROOT" / "pages"
+    modules_pages.mkdir(parents=True)
+    (modules_pages / "index.adoc").write_text("= Index\n\nContent.\n")
+
+    loader = AntoraLoader(str(tmp_path / "fallback-component"))
+    documents = loader.load_component()
+
+    assert len(documents) == 1
+    assert loader.get_loaded_components() == ["fallback-component"]
+
+
+def _write_component(base: Path, name: str, title: str) -> None:
+    pages = base / name / "modules" / "ROOT" / "pages"
+    pages.mkdir(parents=True)
+    (base / name / "antora.yml").write_text(f"name: {name}\nversion: 1.0.0\ntitle: {title}\n")
+    (pages / "index.adoc").write_text(f"= {title}\n\nContent for {name}.\n")
+
+
+def test_playbook_tracks_only_successfully_loaded_components(tmp_path):
+    _write_component(tmp_path, "comp-a", "Component A")
+    _write_component(tmp_path, "comp-b", "Component B")
+    (tmp_path / "antora-playbook.yml").write_text(
+        """content:
+  sources:
+    - url: https://example.invalid/docs/comp-a.git
+    - url: https://example.invalid/docs/comp-b.git
+    - url: https://example.invalid/docs/missing-comp.git
+"""
+    )
+
+    loader = AntoraLoader(str(tmp_path))
+    documents = loader.load_component()
+
+    assert sorted(doc.component for doc in documents) == ["comp-a", "comp-b"]
+    assert loader.get_loaded_components() == ["comp-a", "comp-b"]
+
+    # Reloading resets tracking instead of accumulating duplicates.
+    loader.load_component()
+    assert loader.get_loaded_components() == ["comp-a", "comp-b"]

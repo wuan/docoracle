@@ -46,13 +46,33 @@ that both retrievers agree on without needing score normalization.
 
 ### On-disk state
 
-Three files under `./data/vectorstore/` are the source of truth:
+Four files under `./data/vectorstore/` are the source of truth:
 
 ```
-chunks.pkl    # canonical chunk list
-index.faiss   # semantic vectors
-bm25.pkl      # tokenized corpus + BM25 parameters
+chunks.pkl            # canonical chunk list
+index.faiss           # semantic vectors
+bm25.pkl              # tokenized corpus + BM25 parameters
+embedding_cache.pkl   # cached chunk embeddings (keyed by model + text hash)
 ```
+
+Chunk IDs are deterministic digests of each chunk's source location (component,
+version, module, page, section, and chunk index), so re-ingesting can match
+chunks across runs. Ingestion is an idempotent **sync** rather than an append:
+unchanged chunks are kept, changed chunks are replaced, new chunks are added,
+and chunks removed from loaded components are deleted (components missing
+locally are retained). The semantic and lexical indices are rebuilt from the
+reconciled chunk set.
+
+Embeddings are cached in `embedding_cache.pkl` keyed by the embedding model
+name and a SHA-256 hash of the exact embedded text. Unchanged chunks reuse
+their cached vectors instead of calling the embedding service; when nothing
+changed and all vectors are cached, ingestion neither embeds nor rewrites the
+store. `docoracle ingest --force` and `POST /ingest` with `force=true` bypass
+the cache and re-embed every current chunk. A missing `embedding_cache.pkl` is
+treated as empty, so legacy stores (with UUID chunk IDs and no cache) load
+normally and pay a one-time full re-embed on their next sync. Both interfaces
+synchronize existing stores directly; there is no append confirmation or
+`409` conflict.
 
 Re-ingesting after a format change is required; there is no automatic migration
 from the legacy `metadata.pkl` layout.

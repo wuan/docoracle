@@ -65,6 +65,16 @@ class SemanticIndex:
 
         self._chunk_ids.extend(c.chunk_id for c in chunks)
 
+    def rebuild(self, chunks: list[Chunk], embeddings: list[list[float]]) -> None:
+        """Replace the index with one built from exactly ``chunks``."""
+        if len(chunks) != len(embeddings):
+            raise ValueError("chunks and embeddings must be the same length")
+        self.index = None
+        self._chunk_ids = []
+        self._nlist = 0
+        if chunks:
+            self.add(chunks, embeddings)
+
     def search(
         self,
         query_embedding: list[float],
