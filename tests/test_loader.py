@@ -186,7 +186,9 @@ def test_playbook_tracks_only_successfully_loaded_components(tmp_path):
 
     assert sorted(doc.component for doc in documents) == ["comp-a", "comp-b"]
     assert loader.get_loaded_components() == ["comp-a", "comp-b"]
+    assert loader.get_missing_sources() == ["missing-comp"]
 
     # Reloading resets tracking instead of accumulating duplicates.
     loader.load_component()
     assert loader.get_loaded_components() == ["comp-a", "comp-b"]
+    assert loader.get_missing_sources() == ["missing-comp"]

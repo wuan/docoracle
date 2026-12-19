@@ -49,6 +49,7 @@ class AntoraLoader:
         self.antora_root = Path(antora_root)
         self.component_sources: list[dict[str, Any]] = []
         self.components_loaded: list[str] = []
+        self.missing_sources: list[str] = []
 
     def load_component(self) -> list[Document]:
         """
@@ -62,6 +63,7 @@ class AntoraLoader:
         """
         self.components_loaded = []
         self.component_sources = []
+        self.missing_sources = []
 
         # Try to detect and parse playbook
         playbook_path = self._find_playbook()
@@ -176,6 +178,7 @@ class AntoraLoader:
             if component_dir:
                 all_documents.extend(self._load_component_from_dir(component_dir))
             else:
+                self.missing_sources.append(component_name)
                 print(
                     f"Warning: Component '{component_name}' not found locally. "
                     f"Expected at one of: {[str(p) for p in possible_paths]}"
@@ -439,3 +442,7 @@ class AntoraLoader:
     def get_content_sources(self) -> list[dict[str, Any]]:
         """Get list of content sources from playbook."""
         return self.component_sources
+
+    def get_missing_sources(self) -> list[str]:
+        """Get names of playbook sources that could not be located locally."""
+        return self.missing_sources

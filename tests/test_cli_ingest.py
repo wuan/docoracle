@@ -95,3 +95,31 @@ def test_cli_reingest_is_idempotent_and_force_reembeds(
     assert f"Embedded: {expected_chunks}" in forced.output
     assert len(FakeLLMClient.created) == 3
     assert _embedded_count(FakeLLMClient.created[2].calls) == expected_chunks
+
+
+def test_cli_missing_component_warning_uses_playbook_source_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    antora_root = tmp_path / "antora-docs"
+    pages = antora_root / "weg" / "modules" / "ROOT" / "pages"
+    pages.mkdir(parents=True)
+    (antora_root / "weg" / "antora.yml").write_text("name: weg964\nversion: 1.0.0\n")
+    (pages / "index.adoc").write_text("= Index\n\nWEGTOKEN introduction.\n")
+    (antora_root / "antora-playbook.yml").write_text(
+        """content:
+  sources:
+    - url: https://example.invalid/docs/weg.git
+    - url: https://example.invalid/docs/missing-comp.git
+"""
+    )
+    store = tmp_path / "store"
+    config = _write_config(tmp_path, antora_root, store)
+    monkeypatch.setattr(cli_module, "StructuredLLMClient", FakeLLMClient)
+    FakeLLMClient.created = []
+
+    result = CliRunner().invoke(cli, ["--config", str(config), "ingest"])
+
+    assert result.exit_code == 0, result.output
+    assert "Components loaded: weg964" in result.output
+    assert "Missing components: weg" not in result.output
+    assert "Missing components: missing-comp" in result.output

@@ -180,11 +180,8 @@ def _echo_ingest_summary(result: IngestResult, store_path: str) -> None:
         click.echo(f"  Components loaded: {', '.join(result.components_loaded)}")
 
 
-def _warn_missing_components(loader: AntoraLoader, components_loaded: list[str]) -> None:
-    sources = loader.get_content_sources()
-    if not sources:
-        return
-    missing = [s["name"] for s in sources if s["name"] not in components_loaded]
+def _warn_missing_components(loader: AntoraLoader) -> None:
+    missing = loader.get_missing_sources()
     if not missing:
         return
     click.echo(f"  Warning: Missing components: {', '.join(missing)}")
@@ -255,7 +252,7 @@ def ingest(
 
     click.echo(f"Loaded {result.documents_loaded} documents")
     _echo_ingest_summary(result, store_path)
-    _warn_missing_components(loader, result.components_loaded)
+    _warn_missing_components(loader)
 
 
 @cli.command()
