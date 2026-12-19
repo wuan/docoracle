@@ -578,7 +578,7 @@
         </div>
     </div>
 
-    <script>
+    <script type="module">
         // const API_BASE = window.location.origin + window.location.pathname.replace(/\/ui\.html?$/, '');
         const API_BASE = window.location.origin;
         let history = JSON.parse(localStorage.getItem('qaHistory') || '[]');
@@ -588,11 +588,11 @@
         function escapeHtml(value) {
             if (value === null || value === undefined) return '';
             return String(value)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;');
         }
 
         // Configure marked: GFM, line breaks treated as <br> (matches what
@@ -615,7 +615,12 @@
             if (conf !== null) {
                 const pct = Math.max(0, Math.min(1, conf));
                 const pctText = (pct * 100).toFixed(0);
-                const cls = pct >= 0.75 ? 'confidence-high' : (pct < 0.5 ? 'confidence-low' : '');
+                let cls = '';
+                if (pct >= 0.75) {
+                    cls = 'confidence-high';
+                } else if (pct < 0.5) {
+                    cls = 'confidence-low';
+                }
                 parts.push(`
                     <span class="confidence ${cls}" title="Model confidence">
                         <span>Confidence</span>
@@ -721,6 +726,71 @@
             }
         }
 
+        // The API may return the model response as either a structured object
+        // or a string containing a JSON object. Normalize it before rendering
+        // so a JSON-looking answer is not displayed as a raw object.
+        function normalizeAnswerPayload(data) {
+            let result = data;
+            if (typeof result.answer !== 'string') return result;
+            const answerText = result.answer.trim();
+            if (!answerText.startsWith('{')) return result;
+            try {
+                const parsed = JSON.parse(answerText);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    result = { ...result, ...parsed };
+                }
+            } catch (_) {
+                // Treat a non-JSON string as ordinary markdown.
+            }
+            return result;
+        }
+
+        function renderAnswer(result) {
+            if (result.answer) {
+                answerDiv.innerHTML = renderMarkdown(result.answer);
+            } else {
+                answerDiv.textContent = 'No answer found.';
+            }
+        }
+
+        function renderReasoning(result) {
+            if (result.reasoning && String(result.reasoning).trim()) {
+                reasoningBody.textContent = String(result.reasoning);
+                reasoningBlock.hidden = false;
+                reasoningBlock.removeAttribute('open');
+            } else {
+                reasoningBlock.hidden = true;
+                reasoningBody.textContent = '';
+            }
+        }
+
+        function renderSources(data) {
+            if (!(data.sources && data.sources.length > 0)) {
+                sourcesDiv.innerHTML = '<h3>No sources found</h3>';
+                return;
+            }
+            sourcesDiv.innerHTML = `
+                <h3>Sources (${escapeHtml(data.retrieved_count)} retrieved)</h3>
+                ${data.source_details.map(src => {
+                    const label = src.breadcrumb
+                        || (src.section_title
+                            ? `${src.component} > ${src.module} > ${src.section_title}`
+                            : `${src.component} > ${src.module}`);
+                    const linkHtml = src.url
+                        ? `<a href="${escapeHtml(src.url)}" class="source-link" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
+                        : `<a href="#" class="source-link" data-link="${escapeHtml(src.link)}">${escapeHtml(src.link)}</a>`;
+                    return `
+                        <div class="source-item">
+                            <div class="source-header">
+                                ${linkHtml}
+                            </div>
+                            <div class="source-text">${escapeHtml(src.text_preview)}</div>
+                        </div>
+                    `;
+                }).join('')}
+            `;
+        }
+
         // Handle form submission
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -742,7 +812,7 @@
                     body: JSON.stringify({
                         question: question,
                         module: moduleSelect.value || null,
-                        k: parseInt(kSelect.value),
+                        k: Number.parseInt(kSelect.value, 10),
                         show_sources: true,
                     }),
                 });
@@ -752,70 +822,17 @@
                 }
 
                 const data = await response.json();
-
-                // The API may return the model response as either a structured
-                // object or as a string containing a JSON object. Normalize it
-                // before rendering so a JSON-looking answer is not displayed as
-                // a raw object to the user.
-                let result = data;
-                if (typeof result.answer === 'string') {
-                    const answerText = result.answer.trim();
-                    if (answerText.startsWith('{')) {
-                        try {
-                            const parsed = JSON.parse(answerText);
-                            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                                result = { ...result, ...parsed };
-                            }
-                        } catch (_) {
-                            // Treat a non-JSON string as ordinary markdown.
-                        }
-                    }
-                }
+                const result = normalizeAnswerPayload(data);
 
                 // Render the answer as sanitized markdown.
-                if (result.answer) {
-                    answerDiv.innerHTML = renderMarkdown(result.answer);
-                } else {
-                    answerDiv.textContent = 'No answer found.';
-                }
+                renderAnswer(result);
 
                 // Confidence badge + citation chips (LLM-attributed).
                 renderResultMeta(result);
 
                 // Reasoning is collapsible; only present when the model returned it.
-                if (result.reasoning && String(result.reasoning).trim()) {
-                    reasoningBody.textContent = String(result.reasoning);
-                    reasoningBlock.hidden = false;
-                    reasoningBlock.removeAttribute('open');
-                } else {
-                    reasoningBlock.hidden = true;
-                    reasoningBody.textContent = '';
-                }
-
-                if (data.sources && data.sources.length > 0) {
-                    sourcesDiv.innerHTML = `
-                        <h3>Sources (${escapeHtml(data.retrieved_count)} retrieved)</h3>
-                        ${data.source_details.map(src => {
-                            const label = src.breadcrumb
-                                || (src.section_title
-                                    ? `${src.component} > ${src.module} > ${src.section_title}`
-                                    : `${src.component} > ${src.module}`);
-                            const linkHtml = src.url
-                                ? `<a href="${escapeHtml(src.url)}" class="source-link" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
-                                : `<a href="#" class="source-link" data-link="${escapeHtml(src.link)}">${escapeHtml(src.link)}</a>`;
-                            return `
-                                <div class="source-item">
-                                    <div class="source-header">
-                                        ${linkHtml}
-                                    </div>
-                                    <div class="source-text">${escapeHtml(src.text_preview)}</div>
-                                </div>
-                            `;
-                        }).join('')}
-                    `;
-                } else {
-                    sourcesDiv.innerHTML = '<h3>No sources found</h3>';
-                }
+                renderReasoning(result);
+                renderSources(data);
 
                 resultsDiv.style.display = 'block';
 
@@ -893,7 +910,7 @@
         });
 
         // Initialize
-        loadModules();
+        await loadModules();
         renderHistory();
 
         // Load last question if exists

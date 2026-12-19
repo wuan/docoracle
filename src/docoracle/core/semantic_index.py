@@ -95,38 +95,62 @@ class SemanticIndex:
 
         query = np.array([query_embedding], dtype=np.float32)
         distances, indices = self.index.search(query, k * 10)  # type: ignore[arg-type]
-
-        results: list[ScoredChunk] = []
-        for idx, dist in zip(indices[0], distances[0], strict=True):  # type: ignore[arg-type]
-            if idx < 0 or idx >= len(self._chunk_ids):
-                continue
-            chunk_id = self._chunk_ids[idx]  # type: ignore[index]
-
-            chunk: Chunk | None = None
-            if chunk_resolver is not None:
-                chunk = chunk_resolver(chunk_id)  # type: ignore[assignment]
-            if chunk is None and not callable(chunk_resolver):
-                continue
-
-            if filters and chunk is not None and not matches_filters(chunk, filters):
-                continue
-
-            if chunk is not None:
-                results.append(
-                    ScoredChunk(
-                        chunk=chunk,
-                        score=self._distance_to_score(float(dist)),
-                        sources={"semantic": len(results) + 1},
-                    )
-                )
-
-            if len(results) >= k:
-                break
+        results = self._collect_matches(
+            indices[0],  # type: ignore[index]
+            distances[0],  # type: ignore[index]
+            k,
+            filters,
+            chunk_resolver,
+        )
 
         results.sort(key=lambda r: r.score, reverse=True)
         for i, r in enumerate(results, 1):
             r.sources["semantic"] = i
         return results
+
+    def _collect_matches(
+        self,
+        indices: Any,
+        distances: Any,
+        k: int,
+        filters: dict[str, Any] | None,
+        chunk_resolver: Any | None,
+    ) -> list[ScoredChunk]:
+        """Resolve raw FAISS hits into scored chunks, applying filters and limit."""
+        results: list[ScoredChunk] = []
+        for idx, dist in zip(indices, distances, strict=True):
+            chunk = self._resolve_search_hit(idx, chunk_resolver, filters)
+            if chunk is None:
+                continue
+            results.append(
+                ScoredChunk(
+                    chunk=chunk,
+                    score=self._distance_to_score(float(dist)),
+                    sources={"semantic": len(results) + 1},
+                )
+            )
+            if len(results) >= k:
+                break
+        return results
+
+    def _resolve_search_hit(
+        self,
+        idx: Any,
+        chunk_resolver: Any | None,
+        filters: dict[str, Any] | None,
+    ) -> Chunk | None:
+        """Resolve one FAISS index position to a chunk, or ``None`` if skipped."""
+        if idx < 0 or idx >= len(self._chunk_ids):
+            return None
+        chunk_id = self._chunk_ids[idx]  # type: ignore[index]
+        chunk: Chunk | None = None
+        if chunk_resolver is not None:
+            chunk = chunk_resolver(chunk_id)  # type: ignore[assignment]
+        if chunk is None:
+            return None
+        if filters and not matches_filters(chunk, filters):
+            return None
+        return chunk
 
     def save(self, path: Path) -> None:
         path = Path(path)

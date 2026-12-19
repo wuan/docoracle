@@ -416,8 +416,9 @@ class TestQAAgentParity:
         qa = _make_agent(mock_searcher, mock_llm_client)
         qa.agent = FakeAgent(AnswerResponse(answer="x"))  # type: ignore[assignment]
 
+        coro = qa.ask_detailed_async("Question?", retrieval="invalid")
         with pytest.raises(ValueError, match="Invalid retrieval mode"):
-            asyncio.run(qa.ask_detailed_async("Question?", retrieval="invalid"))
+            asyncio.run(coro)
 
     def test_get_related_chunks_uses_default_mode(
         self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient

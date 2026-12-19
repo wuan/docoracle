@@ -13,6 +13,22 @@ import yaml
 from .converter import convert_asciidoc_to_markdown
 from .models import Document
 
+ANTORA_CONFIG_FILE = "antora.yml"
+
+
+def _split_section_anchor(text: str) -> tuple[str, str | None]:
+    """Split a trailing AsciiDoc ``[anchor]`` off a heading title."""
+    stripped = text.rstrip(" \t")
+    if not stripped.endswith("]"):
+        return stripped, None
+    open_index = stripped.rfind("[")
+    if open_index == -1:
+        return stripped, None
+    anchor = stripped[open_index + 1 : -1]
+    if not anchor or "]" in anchor or "\n" in anchor:
+        return stripped, None
+    return stripped[:open_index].rstrip(" \t"), anchor
+
 
 class AntoraLoader:
     """Loads AsciiDoc documents from Antora project structure.
@@ -154,44 +170,11 @@ class AntoraLoader:
 
         for source in self.component_sources:
             component_name = source["name"]
-
-            # Try to find the component directory
-            # Look in: antora_root/{name}, antora_root/components/{name}, antora_root/{name}-component
-            possible_paths = [
-                self.antora_root / source["name"],
-                self.antora_root / "components" / source["name"],
-                self.antora_root.parent / source["name"],
-                self.antora_root.parent / "components" / source["name"],
-                self.antora_root.parent.parent / source["name"],
-                self.antora_root.parent.parent / "components" / source["name"],
-            ]
-
-            component_dir = None
-            for path in possible_paths:
-                if path.exists() and (path / "modules").exists():
-                    component_dir = path
-                    break
-
-            # Also check if antora_root itself is this component
-            # (e.g., the playbook references a component whose files are in the playbook dir)
-            if (
-                not component_dir
-                and self.antora_root.exists()
-                and (self.antora_root / "modules").exists()
-            ):
-                # Check if antora_root has an antora.yml that matches this component
-                antora_yml = self.antora_root / "antora.yml"
-                if antora_yml.exists():
-                    with open(antora_yml) as f:
-                        config: dict[str, Any] = yaml.safe_load(f) or {}
-                    comp_name: str | None = config.get("name") or config.get("title")  # type: ignore[union-attr]
-                    if comp_name and comp_name == component_name:
-                        component_dir = self.antora_root
+            possible_paths = self._possible_component_paths(component_name)
+            component_dir = self._locate_component_dir(component_name, possible_paths)
 
             if component_dir:
-                # Load documents from this component
-                docs = self._load_component_from_dir(component_dir)
-                all_documents.extend(docs)
+                all_documents.extend(self._load_component_from_dir(component_dir))
             else:
                 print(
                     f"Warning: Component '{component_name}' not found locally. "
@@ -200,10 +183,46 @@ class AntoraLoader:
 
         return all_documents
 
+    def _possible_component_paths(self, component_name: str) -> list[Path]:
+        """Return the candidate locations for a component directory."""
+        return [
+            self.antora_root / component_name,
+            self.antora_root / "components" / component_name,
+            self.antora_root.parent / component_name,
+            self.antora_root.parent / "components" / component_name,
+            self.antora_root.parent.parent / component_name,
+            self.antora_root.parent.parent / "components" / component_name,
+        ]
+
+    def _locate_component_dir(
+        self,
+        component_name: str,
+        possible_paths: list[Path],
+    ) -> Path | None:
+        """Find the local directory for a component listed in the playbook."""
+        for path in possible_paths:
+            if path.exists() and (path / "modules").exists():
+                return path
+        if self._root_matches_component(component_name):
+            return self.antora_root
+        return None
+
+    def _root_matches_component(self, component_name: str) -> bool:
+        """Check whether ``antora_root`` itself is ``component_name``."""
+        if not (self.antora_root.exists() and (self.antora_root / "modules").exists()):
+            return False
+        antora_yml = self.antora_root / ANTORA_CONFIG_FILE
+        if not antora_yml.exists():
+            return False
+        with open(antora_yml) as f:
+            config: dict[str, Any] = yaml.safe_load(f) or {}
+        comp_name: str | None = config.get("name") or config.get("title")
+        return comp_name == component_name
+
     def _load_single_component(self) -> list[Document]:
         """Load documents from a single Antora component."""
         # Check if this is a component directory (has antora.yml)
-        component_yml = self.antora_root / "antora.yml"
+        component_yml = self.antora_root / ANTORA_CONFIG_FILE
         if component_yml.exists():
             return self._load_component_from_dir(self.antora_root)
 
@@ -262,7 +281,7 @@ class AntoraLoader:
 
     def _load_antora_config(self):
         """Load antora.yml for component metadata."""
-        antora_yml = self.antora_root / "antora.yml"
+        antora_yml = self.antora_root / ANTORA_CONFIG_FILE
         self.component_name = None
         self.component_title = None
         self.component_version = None
@@ -358,29 +377,30 @@ class AntoraLoader:
 
     def _extract_title(self, content: str) -> str | None:
         """Extract document title from AsciiDoc."""
-        title_match = re.search(r"^=+\s*(.+?)\s*$", content, re.MULTILINE)
-        if title_match:
-            return title_match.group(1).strip()
+        for line in content.splitlines():
+            if line.startswith("="):
+                title = line.lstrip("=").strip()
+                if title:
+                    return title
         return None
 
     def _extract_sections(self, content: str) -> list[dict[str, Any]]:
         """Extract sections with their IDs and titles."""
         sections: list[dict[str, Any]] = []
-
-        # Match an AsciiDoc heading and optional inline anchor on the SAME line.
-        # Whitespace classes are restricted to [ \t] so the optional anchor
-        # group can't reach across newlines and grab an unrelated [cols=...]
-        # config line that follows the heading.
-        section_pattern = re.compile(
-            r"^(={1,6})[ \t]+(.+?)[ \t]*(?:\[([^\]\n]+)\])?[ \t]*$", re.MULTILINE
-        )
-
         stack: list[dict[str, Any]] = []
 
-        for match in section_pattern.finditer(content):
-            level = len(match.group(1))
-            title = match.group(2).strip()
-            explicit_id = match.group(3)
+        for raw_line in content.splitlines():
+            line = raw_line.rstrip()
+            level = len(line) - len(line.lstrip("="))
+            if not 1 <= level <= 6:
+                continue
+            rest = line[level:]
+            if not rest or rest[0] not in " \t":
+                continue
+            title, explicit_id = _split_section_anchor(rest.lstrip(" \t"))
+            title = title.strip()
+            if not title:
+                continue
 
             # Pop stack to current level
             while stack and stack[-1]["level"] >= level:  # type: ignore[operator]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from typing import cast
 
 from pydantic_ai.toolsets import AbstractToolset
 
@@ -36,9 +37,12 @@ def create_answer_backend(
         from .agent import QAAgent
 
         logger.info("Answer backend: agent")
-        return QAAgent(searcher, llm_client=llm_client, config=config, toolsets=toolsets)
+        return cast(
+            AnswerBackend,
+            QAAgent(searcher, llm_client=llm_client, config=config, toolsets=toolsets),
+        )
 
     from .engine import QAEngine
 
     logger.info("Answer backend: engine")
-    return QAEngine(searcher, llm_client, config=config)
+    return cast(AnswerBackend, QAEngine(searcher, llm_client, config=config))

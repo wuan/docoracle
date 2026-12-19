@@ -231,11 +231,12 @@ def test_agent_construction_fails_fast_via_factory_path() -> None:
     constructed: list[QAAgent] = []
 
     async def run() -> None:
-        with pytest.raises(MCPConnectionError):
-            async with manager:
-                constructed.append(_make_agent(manager.toolsets))
+        async with manager:
+            constructed.append(_make_agent(manager.toolsets))
 
-    asyncio.run(run())
+    coro = run()
+    with pytest.raises(MCPConnectionError):
+        asyncio.run(coro)
     assert constructed == []
 
 

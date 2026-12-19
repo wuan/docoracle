@@ -28,6 +28,8 @@ load_dotenv()
 
 logger = logging.getLogger("server.main")
 
+DEFAULT_CONFIG_PATH = "config.yaml"
+
 # Initialize components (lazy loading)
 _searcher: HybridSearcher | None = None
 _backend: AnswerBackend | None = None
@@ -36,7 +38,7 @@ _config: Config | None = None
 _mcp_manager: MCPToolsetManager | None = None
 
 
-def _get_config(config_path: str = "config.yaml") -> Config:
+def _get_config(config_path: str = DEFAULT_CONFIG_PATH) -> Config:
     """Load and cache the validated configuration."""
     global _config
     if _config is None:
@@ -67,7 +69,7 @@ async def lifespan(app: FastAPI):
             _mcp_manager = None
 
 
-def get_searcher(config_path: str = "config.yaml") -> HybridSearcher:
+def get_searcher(config_path: str = DEFAULT_CONFIG_PATH) -> HybridSearcher:
     """Get or initialize the hybrid searcher and its answer backend."""
     global _searcher, _backend, _llm_client
 
@@ -87,7 +89,7 @@ def get_searcher(config_path: str = "config.yaml") -> HybridSearcher:
     return _searcher
 
 
-def get_backend(config_path: str = "config.yaml") -> AnswerBackend:
+def get_backend(config_path: str = DEFAULT_CONFIG_PATH) -> AnswerBackend:
     """Get or initialize the configured answer backend."""
     get_searcher(config_path)
     return _backend  # type: ignore[return-value]
@@ -214,15 +216,8 @@ app.add_middleware(
 )
 
 
-def _validate_retrieval(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if value not in VALID_MODES:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid retrieval mode {value!r}. Must be one of {VALID_MODES}.",
-        )
-    return value
+def _invalid_retrieval_detail(value: str) -> str:
+    return f"Invalid retrieval mode {value!r}. Must be one of {VALID_MODES}."
 
 
 @app.get("/health")
@@ -261,7 +256,13 @@ async def get_info() -> dict[str, Any]:
     }
 
 
-@app.post("/ingest")
+@app.post(
+    "/ingest",
+    responses={
+        400: {"description": "Ingestion failed"},
+        404: {"description": "No documents found"},
+    },
+)
 async def ingest(request: IngestRequest) -> IngestResponse:
     """Synchronize the hybrid store with the current AsciiDoc modules."""
     config = _get_config()
@@ -312,10 +313,12 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     )
 
 
-@app.post("/ask")
+@app.post("/ask", responses={422: {"description": "Invalid retrieval mode"}})
 async def ask(request: AskRequest):
     """Answer a question about the documentation."""
-    retrieval = _validate_retrieval(request.retrieval)
+    retrieval = request.retrieval
+    if retrieval is not None and retrieval not in VALID_MODES:
+        raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
     backend = get_backend()
 
     # Must use the async path: this handler runs on FastAPI's event loop, and
@@ -361,10 +364,12 @@ async def ask(request: AskRequest):
     )
 
 
-@app.post("/search")
+@app.post("/search", responses={422: {"description": "Invalid retrieval mode"}})
 async def search(request: SearchRequest):
     """Search for similar documentation chunks."""
-    retrieval = _validate_retrieval(request.retrieval)
+    retrieval = request.retrieval
+    if retrieval is not None and retrieval not in VALID_MODES:
+        raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
     backend = get_backend()
 
     if retrieval:

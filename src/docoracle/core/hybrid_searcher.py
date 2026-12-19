@@ -201,28 +201,17 @@ class HybridSearcher:
         strong semantic hits. Set ``bm25_min_score_ratio`` to 0 to
         disable the filter.
         """
-        if self.bm25_min_score_ratio > 0 and bm25_results:
-            top = max(r.score for r in bm25_results)
-            if top <= 0:
-                bm25_results = []
-            else:
-                cut = self.bm25_min_score_ratio * top
-                bm25_results = [r for r in bm25_results if r.score >= cut]
+        bm25_results = self._filter_bm25_results(bm25_results)
 
         scores: dict[str, float] = {}
         # Semantic-side contribution. ``ScoredChunk.sources["semantic"]``
         # is the 1-based rank assigned by ``SemanticIndex.search``.
-        for r in semantic_results:
-            rank = r.sources.get("semantic")
-            if rank is None:
-                continue
-            scores[r.chunk.chunk_id] = scores.get(r.chunk.chunk_id, 0.0) + 1.0 / (self.rrf_k + rank)
+        self._add_rrf_scores(scores, semantic_results, "semantic")
         # BM25-side contribution.
-        for r in bm25_results:
-            rank = r.sources.get("bm25")
-            if rank is None:
-                continue
-            scores[r.chunk.chunk_id] = scores.get(r.chunk.chunk_id, 0.0) + 1.0 / (self.rrf_k + rank)
+        self._add_rrf_scores(scores, bm25_results, "bm25")
+
+        semantic_ranks = self._source_ranks(semantic_results, "semantic")
+        bm25_ranks = self._source_ranks(bm25_results, "bm25")
 
         fused: list[ScoredChunk] = []
         for chunk_id, score in scores.items():
@@ -230,20 +219,47 @@ class HybridSearcher:
             if chunk is None:
                 continue
             sources: dict[str, int] = {}
-            for r in semantic_results:
-                if r.chunk.chunk_id == chunk_id:
-                    rank = r.sources.get("semantic")
-                    if rank is not None:
-                        sources["semantic"] = rank
-            for r in bm25_results:
-                if r.chunk.chunk_id == chunk_id:
-                    rank = r.sources.get("bm25")
-                    if rank is not None:
-                        sources["bm25"] = rank
+            if chunk_id in semantic_ranks:
+                sources["semantic"] = semantic_ranks[chunk_id]
+            if chunk_id in bm25_ranks:
+                sources["bm25"] = bm25_ranks[chunk_id]
             fused.append(ScoredChunk(chunk=chunk, score=score, sources=sources))
 
         fused.sort(key=lambda r: r.score, reverse=True)
         return fused
+
+    def _filter_bm25_results(self, bm25_results: list[ScoredChunk]) -> list[ScoredChunk]:
+        """Drop weak BM25 tail results before fusion."""
+        if self.bm25_min_score_ratio <= 0 or not bm25_results:
+            return bm25_results
+        top = max(r.score for r in bm25_results)
+        if top <= 0:
+            return []
+        cut = self.bm25_min_score_ratio * top
+        return [r for r in bm25_results if r.score >= cut]
+
+    def _add_rrf_scores(
+        self,
+        scores: dict[str, float],
+        results: list[ScoredChunk],
+        source: str,
+    ) -> None:
+        """Accumulate RRF contributions for one retriever's result list."""
+        for r in results:
+            rank = r.sources.get(source)
+            if rank is None:
+                continue
+            scores[r.chunk.chunk_id] = scores.get(r.chunk.chunk_id, 0.0) + 1.0 / (self.rrf_k + rank)
+
+    @staticmethod
+    def _source_ranks(results: list[ScoredChunk], source: str) -> dict[str, int]:
+        """Map chunk IDs to their reported rank for one retriever."""
+        ranks: dict[str, int] = {}
+        for r in results:
+            rank = r.sources.get(source)
+            if rank is not None:
+                ranks[r.chunk.chunk_id] = rank
+        return ranks
 
     # ------------------------------------------------------------------
     # Persistence

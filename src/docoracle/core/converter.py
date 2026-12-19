@@ -44,13 +44,8 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
     # AsciiDoc: = Title, == Title, === Title
     # Markdown: # Title, ## Title, ### Title
     content = re.sub(
-        r"^(={1,6})\s+(.+?)\s*(?:\[\[(.+?)\]\])?\s*$",
-        lambda m: (
-            "#" * len(m.group(1))
-            + " "
-            + m.group(2)
-            + (" {#" + m.group(3) + "}" if m.group(3) else "")
-        ),
+        r"^(={1,6})(.+)$",
+        _convert_heading,
         content,
         flags=re.MULTILINE,
     )
@@ -82,11 +77,11 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
 
     # Convert links
     # AsciiDoc: link:url[text] -> [text](url)
-    content = re.sub(r"link:(\S+?)\[(.*?)\]", r"[\2](\1)", content)
+    content = re.sub(r"link:([^\s\[]+)\[([^\]\n]*)\]", r"[\2](\1)", content)
 
     # Convert inline links
     # AsciiDoc: https://url[text] -> [text](https://url)
-    content = re.sub(r"(\w+://\S+?)\[(.*?)\]", r"[\2](\1)", content)
+    content = re.sub(r"(\w+://[^\s\[]+)\[([^\]\n]*)\]", r"[\2](\1)", content)
 
     # Convert xref macros
     # AsciiDoc: xref:[module::]path/page.adoc[label]  -> [label](page)
@@ -99,12 +94,7 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
     #   *   Item   -> - Item
     #   **  Item   ->   - Item
     #   *** Item   ->     - Item
-    content = re.sub(
-        r"^(\*+)[ \t]+(.+)$",
-        lambda m: "  " * (len(m.group(1)) - 1) + "- " + m.group(2),
-        content,
-        flags=re.MULTILINE,
-    )
+    content = "\n".join(_convert_star_bullet_line(line) for line in content.split("\n"))
 
     # Convert dot-numbered lists to Markdown ordered lists.
     #   . Item     -> 1. Item
@@ -138,6 +128,38 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
     content = re.sub(r"\n{3,}", "\n\n", content)
 
     return content.strip()
+
+
+def _convert_heading(match: "re.Match[str]") -> str:
+    """Convert one AsciiDoc heading line to Markdown, including an optional anchor."""
+    rest = match.group(2)
+    if not rest or rest[0] not in " \t":
+        return match.group(0)
+    title = rest.lstrip(" \t").rstrip()
+    anchor = ""
+    if title.endswith("]]"):
+        anchor_start = title.rfind("[[")
+        if anchor_start != -1:
+            anchor_id = title[anchor_start + 2 : -2]
+            if anchor_id:
+                anchor = anchor_id
+                title = title[:anchor_start].rstrip()
+    suffix = f" {{#{anchor}}}" if anchor else ""
+    return "#" * len(match.group(1)) + " " + title + suffix
+
+
+def _convert_star_bullet_line(line: str) -> str:
+    """Convert a leading ``*`` bullet line to a nested Markdown list item."""
+    star_count = len(line) - len(line.lstrip("*"))
+    if star_count == 0:
+        return line
+    rest = line[star_count:]
+    if not rest or rest[0] not in " \t":
+        return line
+    item = rest.lstrip(" \t")
+    if not item:
+        return line
+    return "  " * (star_count - 1) + "- " + item
 
 
 def _convert_xref(match: "re.Match[str]") -> str:
@@ -183,33 +205,40 @@ def _convert_asciidoc_tables(content: str) -> str:
     i = 0
     while i < len(lines):
         line = lines[i]
-        stripped = line.strip()
-
-        if stripped == "|===":
-            # Look back for an optional config attribute line.
-            cols_spec = ""
-            if out and out[-1].strip().startswith("[") and out[-1].strip().endswith("]"):
-                config_line = out.pop().strip()
-                m = re.search(r'cols\s*=\s*"?([^"\]]+)"?', config_line)
-                if m:
-                    cols_spec = m.group(1)
-
-            # Find closing delimiter.
-            j = i + 1
-            while j < len(lines) and lines[j].strip() != "|===":
-                j += 1
-
-            body = "\n".join(lines[i + 1 : j])
-            flattened = _flatten_table(cols_spec, body)
-            if flattened:
-                out.append(flattened)
-            i = j + 1
+        if line.strip() != "|===":
+            out.append(line)
+            i += 1
             continue
 
-        out.append(line)
-        i += 1
+        cols_spec = _pop_table_cols_spec(out)
+        j = _find_table_end(lines, i + 1)
+        body = "\n".join(lines[i + 1 : j])
+        flattened = _flatten_table(cols_spec, body)
+        if flattened:
+            out.append(flattened)
+        i = j + 1
 
     return "\n".join(out)
+
+
+def _pop_table_cols_spec(out: list[str]) -> str:
+    """Remove and parse an optional ``[cols="..."]`` line before a table."""
+    if not out:
+        return ""
+    previous = out[-1].strip()
+    if not (previous.startswith("[") and previous.endswith("]")):
+        return ""
+    config_line = out.pop().strip()
+    match = re.search(r'cols\s*=\s*"?([^"\]]+)"?', config_line)
+    return match.group(1) if match else ""
+
+
+def _find_table_end(lines: list[str], start: int) -> int:
+    """Return the index of the ``|===`` delimiter closing a table body."""
+    end = start
+    while end < len(lines) and lines[end].strip() != "|===":
+        end += 1
+    return end
 
 
 def _flatten_table(cols_spec: str, body: str) -> str:
@@ -222,7 +251,7 @@ def _flatten_table(cols_spec: str, body: str) -> str:
     body = re.sub(r"[ \t]\+\n", " ", body)
     # Cells may span lines; collapse remaining newlines into spaces so we can
     # treat the whole body as one cell-delimited stream.
-    body = re.sub(r"\s*\n\s*", " ", body).strip()
+    body = " ".join(line.strip() for line in body.splitlines() if line.strip())
     # Strip cell modifier prefixes like ``a|``, ``m|``, ``2+|``, ``^|``, ``<|``, ``>|``.
     # Only match when the modifier is preceded by whitespace, another pipe, or
     # start-of-string — otherwise a German word ending in one of these letters
@@ -256,6 +285,11 @@ def _flatten_table(cols_spec: str, body: str) -> str:
         # Header-only table — emit the headers as a single line.
         return " | ".join(c for c in headers if c)
 
+    return _format_table_rows(headers, data_rows)
+
+
+def _format_table_rows(headers: list[str], data_rows: list[list[str]]) -> str:
+    """Format data rows as ``Header: Value`` pairs joined by pipes."""
     lines: list[str] = []
     for row in data_rows:
         pairs: list[str] = []

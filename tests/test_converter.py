@@ -1,5 +1,7 @@
 """Tests for the AsciiDoc to Markdown converter."""
 
+import pytest
+
 from docoracle.core.converter import convert_asciidoc_to_markdown
 
 
@@ -11,23 +13,18 @@ class TestAsciiDocToMarkdown:
         result = convert_asciidoc_to_markdown("")
         assert result == ""
 
-    def test_convert_heading_level_1(self):
-        """Test conversion of level 1 heading."""
-        content = "= Title"
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            ("= Title", "# Title"),
+            ("== Section Title", "## Section Title"),
+            ("=== Subsection", "### Subsection"),
+        ],
+    )
+    def test_convert_heading_levels(self, content, expected):
+        """Test conversion of heading levels."""
         result = convert_asciidoc_to_markdown(content)
-        assert "# Title" in result
-
-    def test_convert_heading_level_2(self):
-        """Test conversion of level 2 heading."""
-        content = "== Section Title"
-        result = convert_asciidoc_to_markdown(content)
-        assert "## Section Title" in result
-
-    def test_convert_heading_level_3(self):
-        """Test conversion of level 3 heading."""
-        content = "=== Subsection"
-        result = convert_asciidoc_to_markdown(content)
-        assert "### Subsection" in result
+        assert expected in result
 
     def test_convert_multiple_headings(self):
         """Test conversion of multiple headings."""

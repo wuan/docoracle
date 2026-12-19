@@ -105,13 +105,6 @@ class FakeAgent:
         return self.run_sync(prompt, model_settings)
 
 
-@pytest.fixture(autouse=True)
-def _reset_fake_agent():
-    FakeAgent.output = None
-    FakeAgent.error = None
-    yield
-
-
 # =============================================================================
 # CONFIG / API-KEY TESTS
 # =============================================================================
@@ -181,19 +174,19 @@ class TestStructuredLLMClientConfig:
 
 
 class TestNativeStructuredOutput:
-    def test_ask_returns_validated_output(self, mock_config):
+    def test_ask_returns_validated_output(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
         expected = AnswerResponse(answer="yes", confidence=0.9, citations=["a"])
-        FakeAgent.output = expected
+        monkeypatch.setattr(FakeAgent, "output", expected)
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             result = client.ask("Q?", "ctx")
 
         assert result is expected
 
-    def test_ask_uses_requested_output_model(self, mock_config):
+    def test_ask_uses_requested_output_model(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
         expected = CustomResponse(summary="short", tags=["x"])
-        FakeAgent.output = expected
+        monkeypatch.setattr(FakeAgent, "output", expected)
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             result = client.ask("Q?", "ctx", output_model=CustomResponse)
 
@@ -201,25 +194,25 @@ class TestNativeStructuredOutput:
         # The provider is told the requested schema via ``output_type``.
         assert FakeAgent.last_init["output_type"] is CustomResponse
 
-    def test_ask_uses_configured_system_prompt_by_default(self, mock_config):
+    def test_ask_uses_configured_system_prompt_by_default(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
-        FakeAgent.output = AnswerResponse(answer="x")
+        monkeypatch.setattr(FakeAgent, "output", AnswerResponse(answer="x"))
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             client.ask("Q?", "ctx")
 
         assert FakeAgent.last_init["instructions"] == mock_config.prompts.system
 
-    def test_ask_system_override(self, mock_config):
+    def test_ask_system_override(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
-        FakeAgent.output = AnswerResponse(answer="x")
+        monkeypatch.setattr(FakeAgent, "output", AnswerResponse(answer="x"))
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             client.ask("Q?", "ctx", system="You are a pirate.")
 
         assert FakeAgent.last_init["instructions"] == "You are a pirate."
 
-    def test_ask_prompt_includes_question_and_context(self, mock_config):
+    def test_ask_prompt_includes_question_and_context(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
-        FakeAgent.output = AnswerResponse(answer="x")
+        monkeypatch.setattr(FakeAgent, "output", AnswerResponse(answer="x"))
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             client.ask("What is X?", "the context")
 
@@ -227,27 +220,27 @@ class TestNativeStructuredOutput:
         assert "What is X?" in prompt
         assert "the context" in prompt
 
-    def test_ask_forwards_temperature(self, mock_config):
+    def test_ask_forwards_temperature(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
-        FakeAgent.output = AnswerResponse(answer="x")
+        monkeypatch.setattr(FakeAgent, "output", AnswerResponse(answer="x"))
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             client.ask("Q?", "ctx")
 
         assert FakeAgent.last_run["model_settings"]["temperature"] == 0.3
 
-    def test_ask_async_returns_output(self, mock_config):
+    def test_ask_async_returns_output(self, mock_config, monkeypatch):
         client = _make_client(mock_config)
         expected = CustomResponse(summary="async ok")
-        FakeAgent.output = expected
+        monkeypatch.setattr(FakeAgent, "output", expected)
         with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
             result = asyncio.run(client.ask_async("Q?", "ctx", output_model=CustomResponse))
 
         assert result is expected
 
-    def test_non_conforming_output_raises(self, mock_config):
+    def test_non_conforming_output_raises(self, mock_config, monkeypatch):
         """No heuristic fallback: a model failure must propagate."""
         client = _make_client(mock_config)
-        FakeAgent.error = RuntimeError("model did not conform to schema")
+        monkeypatch.setattr(FakeAgent, "error", RuntimeError("model did not conform to schema"))
         with (
             patch("docoracle.api.structured_llm_client.Agent", FakeAgent),
             pytest.raises(RuntimeError, match="did not conform"),

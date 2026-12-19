@@ -80,7 +80,7 @@ class FakeBackend:
         ]
 
 
-@pytest.fixture()
+@pytest.fixture
 def fake_parts(monkeypatch):
     """Install fakes into the server module and reset them after the test."""
     searcher = FakeSearcher([_chunk(), _chunk("Second chunk", module="nav")])
@@ -113,7 +113,7 @@ def fake_parts(monkeypatch):
     return SimpleNamespace(searcher=searcher, backend=backend)
 
 
-@pytest.fixture()
+@pytest.fixture
 def client(fake_parts) -> TestClient:
     return TestClient(app)
 

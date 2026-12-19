@@ -1,5 +1,6 @@
 """CLI interface for DocOracle."""
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.bm25_index import BM25Index
 from docoracle.core.config import Config, get_config
 from docoracle.core.hybrid_searcher import HybridSearcher
-from docoracle.core.ingestion import NoDocumentsError, chunk_documents
+from docoracle.core.ingestion import IngestResult, NoDocumentsError, chunk_documents
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
 from docoracle.core.models import Chunk, Document
@@ -99,6 +100,97 @@ def cli(ctx: click.Context, config: str, debug: bool) -> None:
         click.echo("Debug logging enabled", err=True)
 
 
+def _build_ingest_searcher(config: Config) -> HybridSearcher:
+    bm25 = BM25Index(
+        k1=config.retrieval.bm25.k1,
+        b=config.retrieval.bm25.b,
+        stemming=config.retrieval.bm25.stemming,
+        stopwords=config.retrieval.bm25.stopwords,
+        min_token_length=config.retrieval.bm25.min_token_length,
+    )
+    return HybridSearcher(bm25=bm25)
+
+
+def _report_document(doc: Document, chunks: list[Chunk]) -> None:
+    page_path = doc.file_path
+    module_prefix = f"modules/{doc.module}/pages/"
+    if page_path.startswith(module_prefix):
+        page_path = page_path[len(module_prefix) :]
+    collection = doc.component_title or doc.component
+    module_label = doc.module if doc.module != "ROOT" else ""
+    parts = [collection, module_label, page_path]
+    click.echo(f"  Processing: {' > '.join(p for p in parts if p)} - {len(chunks)} chunks")
+
+
+def _echo_chunk_details(index: int, total: int, chunk: Chunk) -> None:
+    click.echo(f"\nChunk {index}/{total}")
+    click.echo(f"  ID: {chunk.chunk_id}")
+    click.echo(f"  Component: {chunk.component}")
+    click.echo(f"  Module: {chunk.module}")
+    click.echo(f"  Version: {chunk.version}")
+    click.echo(f"  Page ID: {chunk.page_id}")
+    if chunk.section_id:
+        click.echo(f"  Section ID: {chunk.section_id}")
+    if chunk.section_title:
+        click.echo(f"  Section Title: {chunk.section_title}")
+    if chunk.source_file:
+        click.echo(f"  Source File: {chunk.source_file}")
+    if chunk.hierarchy:
+        click.echo(f"  Hierarchy: {' > '.join(chunk.hierarchy)}")
+    if chunk.page_role:
+        click.echo(f"  Page Role: {chunk.page_role}")
+    click.echo("  Text:")
+    for line in chunk.text.split("\n"):
+        click.echo(f"    {line}")
+    click.echo("-" * 70)
+
+
+def _run_ingest_test_mode(loader: AntoraLoader, chunk_size: int, overlap: int) -> None:
+    documents = loader.load_component()
+    click.echo(f"Loaded {len(documents)} documents")
+    all_chunks = chunk_documents(
+        documents,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        on_document=_report_document,
+    )
+    click.echo(f"Created {len(all_chunks)} chunks")
+
+    click.echo("\n" + "=" * 70)
+    click.echo("TEST MODE: Showing all chunks (no embeddings created, no store update)")
+    click.echo("=" * 70)
+
+    for idx, chunk in enumerate(all_chunks, 1):
+        _echo_chunk_details(idx, len(all_chunks), chunk)
+
+    click.echo(
+        f"\nTest mode complete. Displayed {len(all_chunks)} chunks from {len(documents)} documents."
+    )
+
+
+def _echo_ingest_summary(result: IngestResult, store_path: str) -> None:
+    click.echo("\nIngestion complete!")
+    click.echo(f"  Added: {result.added}")
+    click.echo(f"  Changed: {result.changed}")
+    click.echo(f"  Removed: {result.removed}")
+    click.echo(f"  Embedded: {result.embedded}")
+    click.echo(f"  Total chunks: {result.total_chunks}")
+    click.echo(f"  Index saved to: {store_path}")
+    if result.components_loaded:
+        click.echo(f"  Components loaded: {', '.join(result.components_loaded)}")
+
+
+def _warn_missing_components(loader: AntoraLoader, components_loaded: list[str]) -> None:
+    sources = loader.get_content_sources()
+    if not sources:
+        return
+    missing = [s["name"] for s in sources if s["name"] not in components_loaded]
+    if not missing:
+        return
+    click.echo(f"  Warning: Missing components: {', '.join(missing)}")
+    click.echo(f"  To index them, clone to: {loader.antora_root}")
+
+
 @cli.command()
 @click.option("--antora-root", default=None, help="Path to Antora project root")
 @click.option("--chunk-size", default=None, type=int, help="Chunk size in tokens")
@@ -128,72 +220,16 @@ def ingest(
 
     antora_root = antora_root or pydantic_config.sources.antora_root
     store_path = pydantic_config.vector_store.path
-
     chunk_size = chunk_size or pydantic_config.embedding.chunk_size
     overlap = overlap or pydantic_config.embedding.chunk_overlap
 
     loader = AntoraLoader(antora_root)
-    bm25 = BM25Index(
-        k1=pydantic_config.retrieval.bm25.k1,
-        b=pydantic_config.retrieval.bm25.b,
-        stemming=pydantic_config.retrieval.bm25.stemming,
-        stopwords=pydantic_config.retrieval.bm25.stopwords,
-        min_token_length=pydantic_config.retrieval.bm25.min_token_length,
-    )
-    searcher = HybridSearcher(bm25=bm25)
-
-    def _report_document(doc: Document, chunks: list[Chunk]) -> None:
-        page_path = doc.file_path
-        module_prefix = f"modules/{doc.module}/pages/"
-        if page_path.startswith(module_prefix):
-            page_path = page_path[len(module_prefix) :]
-        collection = doc.component_title or doc.component
-        module_label = doc.module if doc.module != "ROOT" else ""
-        parts = [collection, module_label, page_path]
-        click.echo(f"  Processing: {' > '.join(p for p in parts if p)} - {len(chunks)} chunks")
+    searcher = _build_ingest_searcher(pydantic_config)
 
     click.echo(f"Loading documents from {antora_root}...")
 
     if test_mode:
-        documents = loader.load_component()
-        click.echo(f"Loaded {len(documents)} documents")
-        all_chunks = chunk_documents(
-            documents,
-            chunk_size=chunk_size,
-            overlap=overlap,
-            on_document=_report_document,
-        )
-        click.echo(f"Created {len(all_chunks)} chunks")
-
-        click.echo("\n" + "=" * 70)
-        click.echo("TEST MODE: Showing all chunks (no embeddings created, no store update)")
-        click.echo("=" * 70)
-
-        for idx, chunk in enumerate(all_chunks, 1):
-            click.echo(f"\nChunk {idx}/{len(all_chunks)}")
-            click.echo(f"  ID: {chunk.chunk_id}")
-            click.echo(f"  Component: {chunk.component}")
-            click.echo(f"  Module: {chunk.module}")
-            click.echo(f"  Version: {chunk.version}")
-            click.echo(f"  Page ID: {chunk.page_id}")
-            if chunk.section_id:
-                click.echo(f"  Section ID: {chunk.section_id}")
-            if chunk.section_title:
-                click.echo(f"  Section Title: {chunk.section_title}")
-            if chunk.source_file:
-                click.echo(f"  Source File: {chunk.source_file}")
-            if chunk.hierarchy:
-                click.echo(f"  Hierarchy: {' > '.join(chunk.hierarchy)}")
-            if chunk.page_role:
-                click.echo(f"  Page Role: {chunk.page_role}")
-            click.echo("  Text:")
-            for line in chunk.text.split("\n"):
-                click.echo(f"    {line}")
-            click.echo("-" * 70)
-
-        click.echo(
-            f"\nTest mode complete. Displayed {len(all_chunks)} chunks from {len(documents)} documents."
-        )
+        _run_ingest_test_mode(loader, chunk_size, overlap)
         return
 
     if searcher.load(store_path):
@@ -218,25 +254,8 @@ def ingest(
         return
 
     click.echo(f"Loaded {result.documents_loaded} documents")
-
-    click.echo("\nIngestion complete!")
-    click.echo(f"  Added: {result.added}")
-    click.echo(f"  Changed: {result.changed}")
-    click.echo(f"  Removed: {result.removed}")
-    click.echo(f"  Embedded: {result.embedded}")
-    click.echo(f"  Total chunks: {result.total_chunks}")
-    click.echo(f"  Index saved to: {store_path}")
-
-    components_loaded = result.components_loaded
-    if components_loaded:
-        click.echo(f"  Components loaded: {', '.join(components_loaded)}")
-
-    sources = loader.get_content_sources()
-    if sources:
-        missing = [s["name"] for s in sources if s["name"] not in components_loaded]
-        if missing:
-            click.echo(f"  Warning: Missing components: {', '.join(missing)}")
-            click.echo(f"  To index them, clone to: {loader.antora_root}")
+    _echo_ingest_summary(result, store_path)
+    _warn_missing_components(loader, result.components_loaded)
 
 
 @cli.command()
@@ -429,6 +448,98 @@ def info(ctx: click.Context) -> None:
         click.echo("No store found. Run 'ingest' first.")
 
 
+def _print_component_sources(
+    antora_root_path: Path,
+    sources: list[dict[str, Any]],
+) -> None:
+    click.echo("Content sources from playbook:")
+    for source in sources:
+        comp_path = antora_root_path / source["name"]
+        status = "✓" if comp_path.exists() else "✗"
+        click.echo(f"  {status} {source['name']:15} {source['url']}")
+    click.echo(f"\nTo index all components, clone them to: {antora_root_path}")
+
+
+def _sync_component_repo(
+    comp_name: str,
+    comp_dir: Path,
+    ssh_url: str,
+    *,
+    dry_run: bool,
+) -> str:
+    if dry_run:
+        if comp_dir.exists():
+            click.echo(f"  [DRY] git -C {comp_dir} pull")
+        else:
+            click.echo(f"  [DRY] git clone {ssh_url} {comp_name}")
+        return "dry_run"
+    try:
+        if comp_dir.exists():
+            click.echo(f"  Updating {comp_name}...")
+            result = subprocess.run(
+                ["git", "-C", str(comp_dir), "pull"],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode == 0:
+                click.echo(f"  ✓ {comp_name:15} Updated successfully")
+                return "updated"
+            click.echo(f"  ✗ {comp_name:15} Failed: {result.stderr}")
+            return "failed"
+        click.echo(f"  Cloning {comp_name}...")
+        result = subprocess.run(
+            ["git", "clone", ssh_url, str(comp_dir)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            click.echo(f"  ✓ {comp_name:15} Cloned successfully")
+            return "cloned"
+        click.echo(f"  ✗ {comp_name:15} Failed: {result.stderr}")
+        return "failed"
+    except Exception as e:
+        click.echo(f"  ✗ {comp_name:15} Error: {e}")
+        return "failed"
+
+
+def _clone_component_repositories(
+    sources: list[dict[str, Any]],
+    target: Path,
+    *,
+    ssh: bool,
+    dry_run: bool,
+) -> tuple[list[str], list[str], list[str]]:
+    cloned: list[str] = []
+    updated: list[str] = []
+    failed: list[str] = []
+    for source in sources:
+        comp_name: str = source["name"]
+        url: str = source["url"]
+        ssh_url = convert_to_ssh(url) if ssh else url
+        outcome = _sync_component_repo(comp_name, target / comp_name, ssh_url, dry_run=dry_run)
+        if outcome == "cloned":
+            cloned.append(comp_name)
+        elif outcome == "updated":
+            updated.append(comp_name)
+        elif outcome == "failed":
+            failed.append(comp_name)
+    return cloned, updated, failed
+
+
+def _print_clone_summary(
+    target: Path,
+    cloned: list[str],
+    updated: list[str],
+    failed: list[str],
+) -> None:
+    click.echo("\nSummary:")
+    click.echo(f"  Cloned: {len(cloned)} ({', '.join(cloned) if cloned else 'none'})")
+    click.echo(f"  Updated: {len(updated)} ({', '.join(updated) if updated else 'none'})")
+    if failed:
+        click.echo(f"  Failed: {len(failed)} ({', '.join(failed)})")
+    click.echo(f"\nAll repositories at: {target}")
+
+
 @cli.command()
 @click.option("--antora-root", default=None, help="Path to Antora root")
 @click.option("--list-sources", is_flag=True, help="List content sources from playbook")
@@ -468,94 +579,30 @@ def components(
     sources = loader.get_content_sources()
 
     if list_sources or not (clone or ssh or target_dir or dry_run):
-        # Default: list sources
-        click.echo("Content sources from playbook:")
-        for s in sources:
-            comp_path = antora_root_path / s["name"]
-            exists = comp_path.exists()
-            status = "✓" if exists else "✗"
-            click.echo(f"  {status} {s['name']:15} {s['url']}")
-
-        click.echo(f"\nTo index all components, clone them to: {antora_root_path}")
-
+        _print_component_sources(antora_root_path, sources)
         if not clone:
             return
 
-    if clone:
-        target = Path(target_dir) if target_dir else antora_root_path
-        target.mkdir(parents=True, exist_ok=True)
+    if not clone:
+        return
 
-        click.echo(f"Cloning component repositories to: {target}")
-        click.echo(f"Using {'SSH' if ssh else 'HTTPS'} URLs\n")
+    target = Path(target_dir) if target_dir else antora_root_path
+    target.mkdir(parents=True, exist_ok=True)
+    click.echo(f"Cloning component repositories to: {target}")
+    click.echo(f"Using {'SSH' if ssh else 'HTTPS'} URLs\n")
+    if dry_run:
+        click.echo("Dry run - no repositories will be cloned\n")
 
-        if dry_run:
-            click.echo("Dry run - no repositories will be cloned\n")
+    cloned, updated, failed = _clone_component_repositories(
+        sources, target, ssh=ssh, dry_run=dry_run
+    )
+    if dry_run:
+        return
 
-        import subprocess
-
-        cloned: list[str] = []
-        updated: list[str] = []
-        failed: list[str] = []
-
-        for source in sources:
-            comp_name: str = source["name"]
-            comp_dir: Path = target / comp_name
-
-            # Get the Git URL
-            url: str = source["url"]
-
-            # Convert to SSH if requested
-            ssh_url = convert_to_ssh(url) if ssh else url
-
-            if dry_run:
-                if comp_dir.exists():
-                    click.echo(f"  [DRY] git -C {comp_dir} pull")
-                else:
-                    click.echo(f"  [DRY] git clone {ssh_url} {comp_name}")
-            else:
-                try:
-                    if comp_dir.exists():
-                        click.echo(f"  Updating {comp_name}...")
-                        result = subprocess.run(
-                            ["git", "-C", str(comp_dir), "pull"],
-                            capture_output=True,
-                            text=True,
-                        )
-                        if result.returncode == 0:
-                            click.echo(f"  ✓ {comp_name:15} Updated successfully")
-                            updated.append(comp_name)
-                        else:
-                            click.echo(f"  ✗ {comp_name:15} Failed: {result.stderr}")
-                            failed.append(comp_name)
-                    else:
-                        click.echo(f"  Cloning {comp_name}...")
-                        result = subprocess.run(
-                            ["git", "clone", ssh_url, str(comp_dir)],
-                            capture_output=True,
-                            text=True,
-                        )
-                        if result.returncode == 0:
-                            click.echo(f"  ✓ {comp_name:15} Cloned successfully")
-                            cloned.append(comp_name)
-                        else:
-                            click.echo(f"  ✗ {comp_name:15} Failed: {result.stderr}")
-                            failed.append(comp_name)
-                except Exception as e:
-                    click.echo(f"  ✗ {comp_name:15} Error: {e}")
-                    failed.append(comp_name)
-
-        if not dry_run:
-            click.echo("\nSummary:")
-            click.echo(f"  Cloned: {len(cloned)} ({', '.join(cloned) if cloned else 'none'})")
-            click.echo(f"  Updated: {len(updated)} ({', '.join(updated) if updated else 'none'})")
-            if failed:
-                click.echo(f"  Failed: {len(failed)} ({', '.join(failed)})")
-            click.echo(f"\nAll repositories at: {target}")
-
-            # Now show what's loaded
-            docs = loader.load_component()
-            components_loaded = loader.get_loaded_components()
-            click.echo(f"Loaded {len(docs)} documents from {len(components_loaded)} components")
+    _print_clone_summary(target, cloned, updated, failed)
+    docs = loader.load_component()
+    components_loaded = loader.get_loaded_components()
+    click.echo(f"Loaded {len(docs)} documents from {len(components_loaded)} components")
 
 
 def convert_to_ssh(git_url: str) -> str:

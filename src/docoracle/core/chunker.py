@@ -77,6 +77,16 @@ def _get_encoder(name: str) -> Any:
     return enc
 
 
+def _strip_heading_attributes(text: str) -> str:
+    """Strip a trailing ``{...}`` attribute suffix from a Markdown heading."""
+    title = text.strip()
+    if title.endswith("}"):
+        brace_index = title.rfind("{")
+        if brace_index != -1:
+            title = title[:brace_index].rstrip()
+    return title
+
+
 @dataclass
 class Chunker:
     """Splits documents into chunks for embedding."""
@@ -136,11 +146,8 @@ class Chunker:
         sees.
         """
         # Strip fenced code-block delimiters but keep the code text.
-        content = re.sub(
-            r"```[ \t]*\w*[ \t]*\n(.*?)```",
-            r"\1",
-            content,
-            flags=re.DOTALL,
+        content = "\n".join(
+            line for line in content.split("\n") if not line.lstrip(" \t").startswith("```")
         )
         # Inline code: keep the text inside the backticks.
         content = re.sub(r"`([^`]+)`", r"\1", content)
@@ -244,15 +251,12 @@ class Chunker:
         The end boundary is the next heading of *any* level — so each section
         owns only its own paragraphs, not its children's text.
         """
-        heading_pattern = re.compile(
-            r"^(#{1,6})\s*(.+?)\s*(?:\{.+?\})?\s*$",
-            re.MULTILINE,
-        )
+        heading_pattern = re.compile(r"^(#{1,6})(.+)$", re.MULTILINE)
         matches = list(heading_pattern.finditer(markdown_content))
 
         for i, match in enumerate(matches):
             match_level = len(match.group(1))
-            match_title = match.group(2).strip()
+            match_title = _strip_heading_attributes(match.group(2))
 
             if match_title == section_title and match_level == section_level:
                 # Start after this heading line so the heading text isn't
@@ -454,38 +458,42 @@ class Chunker:
         # ``\n\n`` between joined units adds a token or two; count it.
         join_cost = self._count_tokens("\n\n")
 
-        def flush():
-            nonlocal current, current_tokens
-            if not current:
-                return
-            chunks.append("\n\n".join(current))
-            if overlap_tokens > 0:
-                tail = self._take_last_tokens(chunks[-1], overlap_tokens)
-                current = [tail] if tail else []
-                current_tokens = self._count_tokens(tail) if tail else 0
-            else:
-                current = []
-                current_tokens = 0
-
         for unit in units:
             unit_tokens = self._count_tokens(unit)
             added = unit_tokens + (join_cost if current else 0)
             if current and current_tokens + added > max_tokens:
-                flush()
+                text, current, current_tokens = self._flush_units(current, overlap_tokens)
+                chunks.append(text)
                 # If the unit alone would still overflow (shouldn't, since we
                 # pre-split, but be defensive) skip the overlap prefix and put
                 # the unit in by itself.
                 added = unit_tokens + (join_cost if current else 0)
-                if current_tokens + added > max_tokens:
+                if current and current_tokens + added > max_tokens:
                     current = []
                     current_tokens = 0
             current.append(unit)
-            current_tokens += unit_tokens + (join_cost if len(current) > 1 else 0)
+            if len(current) > 1:
+                current_tokens += join_cost
+            current_tokens += unit_tokens
 
         if current:
             chunks.append("\n\n".join(current))
 
         return chunks
+
+    def _flush_units(
+        self,
+        current: list[str],
+        overlap_tokens: int,
+    ) -> tuple[str, list[str], int]:
+        """Join ``current`` into a chunk and build the overlap prefix for the next one."""
+        text = "\n\n".join(current)
+        if overlap_tokens <= 0:
+            return text, [], 0
+        tail = self._take_last_tokens(text, overlap_tokens)
+        if not tail:
+            return text, [], 0
+        return text, [tail], self._count_tokens(tail)
 
     def _create_chunk(
         self,
