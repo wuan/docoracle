@@ -6,15 +6,18 @@ parser.
 """
 
 import asyncio
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from pydantic import BaseModel, Field
+from pydantic_ai.usage import RequestUsage
 
 from docoracle.api.structured_llm_client import StructuredLLMClient, _event_to_text
 from docoracle.core.config import resolve_api_key
 from docoracle.core.llm_outputs import AnswerResponse
+from docoracle.core.usage import UsageCollector
 
 # =============================================================================
 # FIXTURES / HELPERS
@@ -52,24 +55,29 @@ def _make_client(config):
 class FakeStream:
     """Sync context manager that yields events, mimicking ``model_request_stream_sync``."""
 
-    def __init__(self, events):
+    def __init__(self, events, usage=None):
         self._events = events
+        self.usage = usage
 
     def __enter__(self):
-        return iter(self._events)
+        return self
 
     def __exit__(self, exc_type, exc, tb):
         return False
+
+    def __iter__(self):
+        return iter(self._events)
 
 
 class FakeAsyncStream:
     """Async context manager that yields events, mimicking ``model_request_stream``."""
 
-    def __init__(self, events):
+    def __init__(self, events, usage=None):
         self._events = events
+        self.usage = usage
 
     async def __aenter__(self):
-        return self._aiter()
+        return self
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
@@ -77,6 +85,21 @@ class FakeAsyncStream:
     async def _aiter(self):
         for event in self._events:
             yield event
+
+    def __aiter__(self):
+        return self._aiter()
+
+
+class FakeHTTPResponse:
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
 
 
 class CustomResponse(BaseModel):
@@ -90,6 +113,7 @@ class FakeAgent:
     last_init: dict = {}
     last_run: dict = {}
     output: BaseModel | None = None
+    usage: object | None = None
     error: Exception | None = None
 
     def __init__(self, **kwargs) -> None:
@@ -99,7 +123,7 @@ class FakeAgent:
         FakeAgent.last_run = {"prompt": prompt, "model_settings": model_settings}
         if FakeAgent.error is not None:
             raise FakeAgent.error
-        return SimpleNamespace(output=FakeAgent.output)
+        return SimpleNamespace(output=FakeAgent.output, usage=FakeAgent.usage)
 
     async def run(self, prompt: str, model_settings=None):
         return self.run_sync(prompt, model_settings)
@@ -301,6 +325,182 @@ class TestStreaming:
         assert "".join(chunks) == "async!"
 
 
+class TestClientUsageCollection:
+    def test_ask_records_structured_usage(self, mock_config, monkeypatch):
+        client = _make_client(mock_config)
+        expected = AnswerResponse(answer="yes")
+        monkeypatch.setattr(FakeAgent, "output", expected)
+        monkeypatch.setattr(
+            FakeAgent,
+            "usage",
+            RequestUsage(input_tokens=20, output_tokens=8, cost=Decimal("0.002")),
+        )
+        collector = UsageCollector()
+        with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
+            client.ask("Q?", "ctx", collector=collector)
+
+        entry = collector.entries[0]
+        assert entry.phase == "chat"
+        assert entry.model == mock_config.generation.model
+        assert entry.input_tokens == 20
+        assert entry.output_tokens == 8
+        assert entry.requests_count == 1
+        assert entry.cost_usd == Decimal("0.002")
+
+    def test_ask_async_records_usage(self, mock_config, monkeypatch):
+        client = _make_client(mock_config)
+        monkeypatch.setattr(FakeAgent, "output", AnswerResponse(answer="async"))
+        monkeypatch.setattr(
+            FakeAgent,
+            "usage",
+            RequestUsage(input_tokens=5, output_tokens=2, cost=Decimal("0.001")),
+        )
+        collector = UsageCollector()
+        with patch("docoracle.api.structured_llm_client.Agent", FakeAgent):
+            asyncio.run(client.ask_async("Q?", "ctx", collector=collector))
+
+        assert collector.summary.input_tokens == 5
+        assert collector.summary.output_tokens == 2
+        assert collector.entries[0].phase == "chat"
+
+    def test_chat_records_usage(self, mock_config):
+        from pydantic_ai.messages import TextPart
+
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+        response = SimpleNamespace(
+            parts=[TextPart(content="hello")],
+            usage=RequestUsage(input_tokens=7, output_tokens=3, cost=Decimal("0.003")),
+        )
+        with patch("docoracle.api.structured_llm_client.model_request_sync", return_value=response):
+            assert client.chat([{"role": "user", "content": "hi"}], collector=collector) == "hello"
+
+        entry = collector.entries[0]
+        assert entry.phase == "chat"
+        assert entry.input_tokens == 7
+        assert entry.output_tokens == 3
+        assert entry.cost_usd == Decimal("0.003")
+
+    def test_chat_async_records_usage(self, mock_config):
+        from pydantic_ai.messages import TextPart
+
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+
+        async def fake_model_request(**kwargs):
+            return SimpleNamespace(
+                parts=[TextPart(content="async hello")],
+                usage=RequestUsage(input_tokens=4, output_tokens=1, cost=Decimal("0.001")),
+            )
+
+        with patch("docoracle.api.structured_llm_client.model_request", fake_model_request):
+            text = asyncio.run(
+                client.chat_async(
+                    [{"role": "user", "content": "hi"}],
+                    collector=collector,
+                    phase="summarize",
+                )
+            )
+        assert text == "async hello"
+        assert collector.entries[0].phase == "summarize"
+        assert collector.summary.input_tokens == 4
+
+    def test_embed_records_present_usage(self, mock_config):
+        mock_config.llm.api_url = "https://api.mistral.ai/v1"
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+        response = FakeHTTPResponse(
+            {"data": [{"embedding": [0.1, 0.2]}], "usage": {"prompt_tokens": 7}}
+        )
+        with patch("docoracle.api.structured_llm_client.requests.post", return_value=response):
+            vectors = client.embed(["hello"], collector=collector)
+
+        assert vectors == [[0.1, 0.2]]
+        entry = collector.entries[0]
+        assert entry.phase == "embedding"
+        assert entry.model == "mistral-embed"
+        assert entry.embedding_tokens == 7
+        assert entry.requests_count == 1
+        assert isinstance(entry.cost_usd, Decimal)
+        assert entry.cost_usd > 0
+
+    def test_embed_records_absent_usage(self, mock_config):
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+        response = FakeHTTPResponse({"data": [{"embedding": [0.1]}, {"embedding": [0.2]}]})
+        with patch("docoracle.api.structured_llm_client.requests.post", return_value=response):
+            vectors = client.embed(["a", "b"], collector=collector)
+
+        assert len(vectors) == 2
+        entry = collector.entries[0]
+        assert entry.phase == "embedding"
+        assert entry.embedding_tokens == 0
+        assert entry.cost_usd is None
+        assert entry.requests_count == 1
+
+    def test_embed_batch_records_usage(self, mock_config):
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+        response = FakeHTTPResponse(
+            {
+                "data": [{"embedding": [0.1]}, {"embedding": [0.2]}],
+                "usage": {"prompt_tokens": 11},
+            }
+        )
+        with patch("docoracle.api.structured_llm_client.requests.post", return_value=response):
+            client.embed_batch(["a", "b"], batch_size=2, collector=collector)
+
+        assert collector.entries[0].embedding_tokens == 11
+        assert collector.summary.embedding_tokens == 11
+
+    def test_stream_records_final_usage(self, mock_config):
+        from pydantic_ai.messages import PartStartEvent, TextPart
+
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+        events = [
+            PartStartEvent(index=0, part=TextPart(content="hi"), previous_part_kind=None),
+        ]
+        usage = RequestUsage(input_tokens=8, output_tokens=2, cost=Decimal("0.004"))
+        with patch(
+            "docoracle.api.structured_llm_client.model_request_stream_sync",
+            return_value=FakeStream(events, usage=usage),
+        ):
+            chunks = list(client.stream_ask("Q", "ctx", collector=collector))
+
+        assert "".join(chunks) == "hi"
+        assert collector.entries[0].phase == "chat"
+        assert collector.entries[0].input_tokens == 8
+        assert collector.entries[0].output_tokens == 2
+        assert collector.summary.cost_usd == Decimal("0.004")
+
+    def test_stream_async_records_final_usage(self, mock_config):
+        from pydantic_ai.messages import PartStartEvent, TextPart
+
+        client = _make_client(mock_config)
+        collector = UsageCollector()
+        events = [
+            PartStartEvent(index=0, part=TextPart(content="async"), previous_part_kind=None),
+        ]
+        usage = RequestUsage(input_tokens=6, output_tokens=1, cost=Decimal("0.002"))
+        with patch(
+            "docoracle.api.structured_llm_client.model_request_stream",
+            return_value=FakeAsyncStream(events, usage=usage),
+        ):
+
+            async def collect():
+                return [
+                    chunk
+                    async for chunk in client.stream_ask_async("Q", "ctx", collector=collector)
+                ]
+
+            chunks = asyncio.run(collect())
+
+        assert "".join(chunks) == "async"
+        assert collector.entries[0].input_tokens == 6
+        assert collector.summary.cost_usd == Decimal("0.002")
+
+
 class TestEventToText:
     def test_part_start_with_text(self):
         from pydantic_ai.messages import PartStartEvent, TextPart
@@ -338,7 +538,15 @@ class FakeEngineLLM:
         self.error = error
         self.system: str | None = None
 
-    def embed(self, texts, model=None):  # noqa: ANN001
+    def embed(self, texts, model=None, collector=None):  # noqa: ANN001
+        if collector is not None:
+            collector.add_usage(
+                phase="embedding",
+                model=model or "mistral-embed",
+                embedding_tokens=7,
+                requests_count=1,
+                cost_usd=Decimal("0.001"),
+            )
         return [[0.0] * 4 for _ in texts]
 
     def ask(
@@ -350,10 +558,20 @@ class FakeEngineLLM:
         temperature=None,
         max_tokens=None,
         system=None,
+        collector=None,
     ):  # noqa: ANN001
         self.system = system
         if self.error is not None:
             raise self.error
+        if collector is not None:
+            collector.add_usage(
+                phase="chat",
+                model=model,
+                input_tokens=20,
+                output_tokens=5,
+                requests_count=1,
+                cost_usd=Decimal("0.002"),
+            )
         return self.response
 
     async def ask_async(
@@ -365,8 +583,11 @@ class FakeEngineLLM:
         temperature=None,
         max_tokens=None,
         system=None,
+        collector=None,
     ):  # noqa: ANN001
-        return self.ask(question, context, output_model, model, temperature, max_tokens, system)
+        return self.ask(
+            question, context, output_model, model, temperature, max_tokens, system, collector
+        )
 
 
 def _build_engine(llm_client):
@@ -387,7 +608,7 @@ def _build_engine(llm_client):
         page_id="p",
     )
     searcher = HybridSearcher(semantic=SemanticIndex(), bm25=BM25Index())
-    searcher.add_chunks([chunk])
+    searcher.add_chunks([chunk], embeddings=[[0.0] * 4])
     return QAEngine(searcher, llm_client, config_path="/nonexistent.yaml")
 
 
@@ -433,3 +654,52 @@ class TestQAEngineStructuredOutput:
 
         with pytest.raises(RuntimeError, match="bad schema"):
             engine.ask_detailed("alpha", k=1, retrieval="bm25")
+
+    def test_hybrid_ask_usage_sums_embedding_and_answer(self):
+        engine = _build_engine(FakeEngineLLM(AnswerResponse(answer="ok")))
+        result = engine.ask_detailed("alpha", k=1, retrieval="hybrid")
+        usage = result["usage"]
+        assert usage["embedding_tokens"] == 7
+        assert usage["input_tokens"] == 20
+        assert usage["output_tokens"] == 5
+        assert usage["requests_count"] == 2
+        assert usage["cost_usd"] == pytest.approx(0.003)
+
+    def test_semantic_ask_usage_sums_embedding_and_answer(self):
+        engine = _build_engine(FakeEngineLLM(AnswerResponse(answer="ok")))
+        result = engine.ask_detailed("alpha", k=1, retrieval="semantic")
+        usage = result["usage"]
+        assert usage["embedding_tokens"] == 7
+        assert usage["input_tokens"] == 20
+        assert usage["requests_count"] == 2
+
+    def test_bm25_ask_has_no_embedding_usage(self):
+        engine = _build_engine(FakeEngineLLM(AnswerResponse(answer="ok")))
+        result = engine.ask_detailed("alpha", k=1, retrieval="bm25")
+        usage = result["usage"]
+        assert usage["embedding_tokens"] == 0
+        assert usage["input_tokens"] == 20
+        assert usage["requests_count"] == 1
+
+
+class TestEngineRelatedChunksUsage:
+    def test_hybrid_and_semantic_report_embedding_usage(self):
+        llm = FakeEngineLLM(AnswerResponse(answer="ok"))
+        engine = _build_engine(llm)
+        for mode in ("hybrid", "semantic"):
+            engine.default_mode = mode
+            collector = UsageCollector()
+            engine.get_related_chunks("alpha", k=1, collector=collector)
+            assert collector.summary.embedding_tokens == 7
+            assert collector.summary.requests_count == 1
+            assert collector.entries[0].phase == "embedding"
+
+    def test_bm25_reports_zero_usage(self):
+        llm = FakeEngineLLM(AnswerResponse(answer="ok"))
+        engine = _build_engine(llm)
+        engine.default_mode = "bm25"
+        collector = UsageCollector()
+        engine.get_related_chunks("alpha", k=1, collector=collector)
+        assert collector.summary.embedding_tokens == 0
+        assert collector.summary.requests_count == 0
+        assert collector.summary.cost_usd == Decimal(0)

@@ -29,6 +29,7 @@ from ..core.config import Config, get_config, resolve_api_key
 from ..core.hybrid_searcher import VALID_MODES
 from ..core.llm_outputs import AnswerResponse
 from ..core.search_index import ScoredChunk
+from ..core.usage import UsageCollector, record_model_usage
 from .protocol import build_answer_result, build_filters, dedupe_scored_chunks
 
 DEFAULT_TOP_K = 5
@@ -47,6 +48,7 @@ class RetrievalState:
     mode: str | None = None
     k: int | None = None
     filters: dict[str, Any] = field(default_factory=dict)
+    collector: UsageCollector = field(default_factory=UsageCollector)
 
 
 class RetrievalTool:
@@ -96,7 +98,7 @@ class RetrievalTool:
         effective_k = ctx.deps.k or k or DEFAULT_TOP_K
         query_embedding: list[float] | None = None
         if mode in ("hybrid", "semantic"):
-            query_embedding = self.llm_client.embed([query])[0]
+            query_embedding = self.llm_client.embed([query], collector=ctx.deps.collector)[0]
 
         results = self.searcher.search(
             query=query,
@@ -127,9 +129,29 @@ class SummaryTool:
 
     def __init__(self, llm_client: Any) -> None:
         self.llm_client = llm_client
-        self.tool = Tool(self.summarize, name="summarize")
+        self.tool = Tool(self._summarize_tool, name="summarize")
+
+    def _summarize(self, text: str, max_length: int, collector: UsageCollector | None) -> str:
+        prompt = (
+            f"Summarize the following text in {max_length} characters or less:\n\n"
+            f"{text}\n\nSummary:"
+        )
+        return self.llm_client.chat(
+            [{"role": "user", "content": prompt}],
+            collector=collector,
+            phase="summarize",
+        )
 
     def summarize(self, text: str, max_length: int = 500) -> str:
+        """Summarize ``text`` in at most ``max_length`` characters."""
+        return self._summarize(text, max_length, collector=None)
+
+    def _summarize_tool(
+        self,
+        ctx: RunContext[RetrievalState],
+        text: str,
+        max_length: int = 500,
+    ) -> str:
         """Summarize ``text`` in at most ``max_length`` characters.
 
         Use this to condense long retrieval results before reasoning about them.
@@ -141,13 +163,9 @@ class SummaryTool:
         Returns:
             The summary text.
         """
-        prompt = (
-            f"Summarize the following text in {max_length} characters or less:\n\n"
-            f"{text}\n\nSummary:"
-        )
-        return self.llm_client.chat([{"role": "user", "content": prompt}])
+        return self._summarize(text, max_length, collector=ctx.deps.collector)
 
-    def as_tool(self) -> Tool:
+    def as_tool(self) -> Tool[RetrievalState]:
         """Return the pydantic-ai ``Tool`` instance."""
         return self.tool
 
@@ -242,11 +260,22 @@ class QAAgent:
         component: str | None,
         version: str | None,
         k: int | None,
+        collector: UsageCollector | None = None,
     ) -> RetrievalState:
         return RetrievalState(
             mode=mode,
             k=k or self.config.retrieval.top_k,
             filters=build_filters(module, component, version),
+            collector=collector if collector is not None else UsageCollector(),
+        )
+
+    def _record_agent_usage(self, collector: UsageCollector, result: Any) -> None:
+        record_model_usage(
+            collector,
+            getattr(result, "usage", None),
+            phase="agent",
+            model=self.config.generation.model,
+            api_url=self.config.llm.api_url,
         )
 
     def _run(
@@ -259,14 +288,17 @@ class QAAgent:
         retrieval: str | None,
         max_tokens: int | None,
         temperature: float | None,
+        collector: UsageCollector | None = None,
     ) -> tuple[AnswerResponse, list[ScoredChunk], str]:
         mode = self._resolve_mode(retrieval)
-        state = self._make_state(mode, module, component, version, k)
+        active_collector = collector if collector is not None else UsageCollector()
+        state = self._make_state(mode, module, component, version, k, active_collector)
         result = self.agent.run_sync(
             self._build_prompt(question),
             deps=state,
             model_settings=self._model_settings(temperature, max_tokens),
         )
+        self._record_agent_usage(active_collector, result)
         return result.output, dedupe_scored_chunks(state.results), mode
 
     async def _run_async(
@@ -279,14 +311,17 @@ class QAAgent:
         retrieval: str | None,
         max_tokens: int | None,
         temperature: float | None,
+        collector: UsageCollector | None = None,
     ) -> tuple[AnswerResponse, list[ScoredChunk], str]:
         mode = self._resolve_mode(retrieval)
-        state = self._make_state(mode, module, component, version, k)
+        active_collector = collector if collector is not None else UsageCollector()
+        state = self._make_state(mode, module, component, version, k, active_collector)
         result = await self.agent.run(
             self._build_prompt(question),
             deps=state,
             model_settings=self._model_settings(temperature, max_tokens),
         )
+        self._record_agent_usage(active_collector, result)
         return result.output, dedupe_scored_chunks(state.results), mode
 
     def _format_result(
@@ -295,14 +330,17 @@ class QAAgent:
         response: AnswerResponse,
         results: list[ScoredChunk],
         mode: str,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Shape the agent response like the engine's detailed result."""
+        usage = collector.summary if collector is not None else None
         return build_answer_result(
             question=question,
             response=response,
             results=results,
             mode=mode,
             site_url=self.config.antora_site.url,
+            usage=usage,
         )
 
     def ask(
@@ -349,12 +387,22 @@ class QAAgent:
         retrieval: str | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Like :meth:`ask`, but include retrieved chunks (QAEngine-shaped dict)."""
+        active_collector = collector if collector is not None else UsageCollector()
         response, results, mode = self._run(
-            question, module, component, version, k, retrieval, max_tokens, temperature
+            question,
+            module,
+            component,
+            version,
+            k,
+            retrieval,
+            max_tokens,
+            temperature,
+            active_collector,
         )
-        return self._format_result(question, response, results, mode)
+        return self._format_result(question, response, results, mode, active_collector)
 
     async def ask_detailed_async(
         self,
@@ -366,24 +414,35 @@ class QAAgent:
         retrieval: str | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Async version of :meth:`ask_detailed`."""
+        active_collector = collector if collector is not None else UsageCollector()
         response, results, mode = await self._run_async(
-            question, module, component, version, k, retrieval, max_tokens, temperature
+            question,
+            module,
+            component,
+            version,
+            k,
+            retrieval,
+            max_tokens,
+            temperature,
+            active_collector,
         )
-        return self._format_result(question, response, results, mode)
+        return self._format_result(question, response, results, mode, active_collector)
 
     def get_related_chunks(
         self,
         text: str,
         k: int = 5,
+        collector: UsageCollector | None = None,
         **filters: Any,
     ) -> list[ScoredChunk]:
         """Return chunks related to ``text`` using the default retrieval mode."""
         mode = self.default_mode
         query_embedding: list[float] | None = None
         if mode in ("hybrid", "semantic"):
-            query_embedding = self.llm_client.embed([text])[0]
+            query_embedding = self.llm_client.embed([text], collector=collector)[0]
         return self.searcher.search(
             query=text,
             query_embedding=query_embedding,

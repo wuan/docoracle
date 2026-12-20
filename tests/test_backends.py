@@ -28,7 +28,12 @@ from docoracle.core.semantic_index import SemanticIndex
 
 
 class _LLM:
-    def embed(self, texts: list[str], model: str | None = None) -> list[list[float]]:
+    def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        collector: Any = None,
+    ) -> list[list[float]]:
         return [[0.0] * 4 for _ in texts]
 
     def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
@@ -110,6 +115,7 @@ def test_build_answer_result_has_full_field_set() -> None:
         "chunk_details",
         "retrieved_count",
         "retrieval_mode",
+        "usage",
     }
     assert result["retrieved_count"] == 1
     assert result["chunk_details"][0]["sources"] == {"bm25": 1}

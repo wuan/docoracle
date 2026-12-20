@@ -8,7 +8,7 @@ outputs and proper async support.
 
 import time
 from collections.abc import AsyncIterator, Iterator, Sequence
-from typing import Any
+from typing import Any, cast
 
 import requests
 from pydantic import BaseModel
@@ -33,6 +33,11 @@ from pydantic_ai.providers.openai import OpenAIProvider
 
 from docoracle.core.config import Config, get_config, resolve_api_key
 from docoracle.core.llm_outputs import AnswerResponse
+from docoracle.core.usage import (
+    UsageCollector,
+    record_embedding_usage,
+    record_model_usage,
+)
 
 
 def _model_name(value: str) -> str:
@@ -147,6 +152,8 @@ class StructuredLLMClient:
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        collector: UsageCollector | None = None,
+        phase: str = "chat",
     ) -> str:
         """Send a chat completion request and return raw text."""
         response = model_request_sync(
@@ -157,6 +164,13 @@ class StructuredLLMClient:
                 max_tokens,
             ),
         )
+        record_model_usage(
+            collector,
+            getattr(response, "usage", None),
+            phase=phase,
+            model=model or self.config.generation.model,
+            api_url=self.api_url,
+        )
         return self._text_from_response(response)
 
     async def chat_async(
@@ -165,6 +179,8 @@ class StructuredLLMClient:
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        collector: UsageCollector | None = None,
+        phase: str = "chat",
     ) -> str:
         """Async version of :meth:`chat`."""
         response = await model_request(
@@ -174,6 +190,13 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+        )
+        record_model_usage(
+            collector,
+            getattr(response, "usage", None),
+            phase=phase,
+            model=model or self.config.generation.model,
+            api_url=self.api_url,
         )
         return self._text_from_response(response)
 
@@ -220,6 +243,8 @@ class StructuredLLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         system: str | None = None,
+        collector: UsageCollector | None = None,
+        phase: str = "chat",
     ) -> BaseModel:
         """Ask a question and return a provider-validated ``output_model`` instance."""
         agent = self._structured_agent(output_model, system, model)
@@ -229,6 +254,13 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+        )
+        record_model_usage(
+            collector,
+            getattr(result, "usage", None),
+            phase=phase,
+            model=model or self.config.generation.model,
+            api_url=self.api_url,
         )
         return result.output
 
@@ -241,6 +273,8 @@ class StructuredLLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         system: str | None = None,
+        collector: UsageCollector | None = None,
+        phase: str = "chat",
     ) -> BaseModel:
         """Async version of :meth:`ask`."""
         agent = self._structured_agent(output_model, system, model)
@@ -250,6 +284,13 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+        )
+        record_model_usage(
+            collector,
+            getattr(result, "usage", None),
+            phase=phase,
+            model=model or self.config.generation.model,
+            api_url=self.api_url,
         )
         return result.output
 
@@ -262,6 +303,8 @@ class StructuredLLMClient:
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        collector: UsageCollector | None = None,
+        phase: str = "chat",
     ) -> Iterator[str]:
         """Yield raw text chunks for ``question`` (sync)."""
         prompt = self._build_stream_prompt(question, context)
@@ -277,6 +320,13 @@ class StructuredLLMClient:
                 text = _event_to_text(event)
                 if text:
                     yield text
+            record_model_usage(
+                collector,
+                getattr(stream, "usage", None),
+                phase=phase,
+                model=model or self.config.generation.model,
+                api_url=self.api_url,
+            )
 
     async def stream_ask_async(
         self,
@@ -285,6 +335,8 @@ class StructuredLLMClient:
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        collector: UsageCollector | None = None,
+        phase: str = "chat",
     ) -> AsyncIterator[str]:
         """Yield raw text chunks for ``question`` (async)."""
         prompt = self._build_stream_prompt(question, context)
@@ -300,6 +352,13 @@ class StructuredLLMClient:
                 text = _event_to_text(event)
                 if text:
                     yield text
+            record_model_usage(
+                collector,
+                getattr(stream, "usage", None),
+                phase=phase,
+                model=model or self.config.generation.model,
+                api_url=self.api_url,
+            )
 
     def _build_stream_prompt(self, question: str, context: str) -> str:
         if context:
@@ -319,6 +378,7 @@ class StructuredLLMClient:
         self,
         texts: list[str],
         model: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> list[list[float]]:
         """Embed ``texts`` one-by-one or as a single batch call.
 
@@ -328,34 +388,56 @@ class StructuredLLMClient:
         if not texts:
             return []
         if len(texts) == 1:
-            return self._embed_single(texts[0], model or self.embedding_model)
+            return self._embed_single(texts[0], model or self.embedding_model, collector)
 
         try:
-            return self._embed_batch(texts, model or self.embedding_model)
+            return self._embed_batch(texts, model or self.embedding_model, collector)
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code == 422:
-                return [self._embed_single(t, model or self.embedding_model)[0] for t in texts]
+                return [
+                    self._embed_single(t, model or self.embedding_model, collector)[0]
+                    for t in texts
+                ]
             raise
         except requests.RequestException:
             # Network issues: fall back to single embedding
-            return [self._embed_single(t, model or self.embedding_model)[0] for t in texts]
+            return [
+                self._embed_single(t, model or self.embedding_model, collector)[0] for t in texts
+            ]
 
     def embed_batch(
         self,
         texts: list[str],
         batch_size: int = 32,
         model: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> list[list[float]]:
         """Embed ``texts`` in batches of ``batch_size`` with a configurable rate-limit pause."""
         results: list[list[float]] = []
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
-            results.extend(self.embed(batch, model=model))
+            results.extend(self.embed(batch, model=model, collector=collector))
             if len(batch) == batch_size:
                 time.sleep(self.rate_limit_delay)
         return results
 
-    def _embed_single(self, text: str, model: str) -> list[list[float]]:
+    def _record_embedding(
+        self,
+        data: Any,
+        model: str,
+        collector: UsageCollector | None,
+    ) -> None:
+        raw_usage: Any = None
+        if isinstance(data, dict):
+            raw_usage = cast(dict[str, Any], data).get("usage")
+        record_embedding_usage(collector, raw_usage, model=model, api_url=self.api_url)
+
+    def _embed_single(
+        self,
+        text: str,
+        model: str,
+        collector: UsageCollector | None = None,
+    ) -> list[list[float]]:
         url = f"{self.api_url}/embeddings"
         for payload in ({"model": model, "input": text}, {"model": model, "inputs": text}):
             response = requests.post(
@@ -365,6 +447,7 @@ class StructuredLLMClient:
                 continue
             response.raise_for_status()
             data = response.json()
+            self._record_embedding(data, model, collector)
             if "data" in data and data["data"]:
                 first = data["data"][0]
                 if isinstance(first, dict):
@@ -375,7 +458,12 @@ class StructuredLLMClient:
             raise ValueError(f"Unexpected embedding response format: {data}")
         raise ValueError("Embedding endpoint rejected both 'input' and 'inputs' payload shapes")
 
-    def _embed_batch(self, texts: list[str], model: str) -> list[list[float]]:
+    def _embed_batch(
+        self,
+        texts: list[str],
+        model: str,
+        collector: UsageCollector | None = None,
+    ) -> list[list[float]]:
         url = f"{self.api_url}/embeddings"
         for payload in ({"model": model, "inputs": texts}, {"model": model, "input": texts}):
             response = requests.post(
@@ -385,6 +473,7 @@ class StructuredLLMClient:
                 continue
             response.raise_for_status()
             data = response.json()
+            self._record_embedding(data, model, collector)
             embeddings = data.get("data", [])
             if not embeddings:
                 if "embedding" in data:

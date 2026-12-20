@@ -1,6 +1,7 @@
 """Tests for the pydantic-ai based Q&A agent and its tools."""
 
 import asyncio
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic_ai import Tool
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+from pydantic_ai.usage import RunUsage
 
 from docoracle.backends.agent import (
     QAAgent,
@@ -20,6 +22,7 @@ from docoracle.core.config import Config
 from docoracle.core.llm_outputs import AnswerResponse
 from docoracle.core.models import Chunk
 from docoracle.core.search_index import ScoredChunk
+from docoracle.core.usage import UsageCollector
 
 # =============================================================================
 # FIXTURES
@@ -59,12 +62,35 @@ class MockLLMClient:
         self.embed_calls: list[list[str]] = []
         self.chat_calls: list[list[dict[str, Any]]] = []
 
-    def embed(self, texts: list[str], model: str | None = None) -> list[list[float]]:
+    def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        collector: Any = None,
+    ) -> list[list[float]]:
         self.embed_calls.append(texts)
+        if collector is not None:
+            collector.add_usage(
+                phase="embedding",
+                model=model,
+                embedding_tokens=5,
+                requests_count=1,
+                cost_usd=Decimal("0.001"),
+            )
         return [[0.1, 0.2] for _ in texts]
 
     def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
         self.chat_calls.append(messages)
+        collector = kwargs.get("collector")
+        if collector is not None:
+            collector.add_usage(
+                phase=kwargs.get("phase", "chat"),
+                model=kwargs.get("model"),
+                input_tokens=4,
+                output_tokens=2,
+                requests_count=1,
+                cost_usd=Decimal("0.002"),
+            )
         return "Mock chat response"
 
 
@@ -220,6 +246,21 @@ class TestSummaryTool:
         assert tool.summarize("some long text", max_length=100) == "Mock chat response"
         assert "100 characters" in mock_llm_client.chat_calls[0][0]["content"]
 
+    def test_summarize_tool_records_usage_via_run_context(
+        self, mock_llm_client: MockLLMClient
+    ) -> None:
+        tool = SummaryTool(mock_llm_client)
+        collector = UsageCollector()
+        state = RetrievalState(collector=collector)
+
+        assert tool._summarize_tool(_ctx(state), "some long text", max_length=100) == (
+            "Mock chat response"
+        )
+        assert collector.entries[0].phase == "summarize"
+        assert collector.entries[0].input_tokens == 4
+        assert collector.entries[0].output_tokens == 2
+        assert collector.summary.cost_usd == Decimal("0.002")
+
 
 # =============================================================================
 # Q&A AGENT
@@ -229,9 +270,15 @@ class TestSummaryTool:
 class FakeAgent:
     """Stand-in for the pydantic-ai Agent, avoiding network calls."""
 
-    def __init__(self, output: AnswerResponse, results: list[ScoredChunk] | None = None) -> None:
+    def __init__(
+        self,
+        output: AnswerResponse,
+        results: list[ScoredChunk] | None = None,
+        usage: Any = None,
+    ) -> None:
         self.output = output
         self.results = results or []
+        self.usage = usage
         self.prompts: list[str] = []
         self.deps: list[Any] = []
         self.messages: list[Any] = []
@@ -245,6 +292,7 @@ class FakeAgent:
 
         class Result:
             output = outer.output
+            usage = outer.usage
 
             def all_messages(self) -> list[Any]:
                 return outer.messages
@@ -364,6 +412,107 @@ class TestQAAgent:
 
         assert qa._model_settings(None, None)["temperature"] == qa.config.generation.temperature
         assert qa._model_settings(0.9, 128) == {"temperature": 0.9, "max_tokens": 128}
+
+    def test_agent_detailed_usage_merges_tool_and_agent_calls(
+        self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient
+    ) -> None:
+        qa = _make_agent(mock_searcher, mock_llm_client)
+        usage = RunUsage(
+            requests=2,
+            tool_calls=2,
+            input_tokens=30,
+            output_tokens=10,
+            cost=Decimal("0.01"),
+        )
+
+        class ToolCallingAgent(FakeAgent):
+            def run_sync(self, prompt: str, deps: Any = None, model_settings: Any = None) -> Any:
+                # Simulate a retrieval-tool embedding call and a summarize call
+                # during the agent run, plus the agent's own model turns.
+                ctx = SimpleNamespace(deps=deps)
+                qa.retrieval_tool.search(ctx, query="tool query")
+                qa.summary_tool._summarize_tool(ctx, "tool text")
+                return super().run_sync(prompt, deps, model_settings)
+
+        qa.agent = ToolCallingAgent(AnswerResponse(answer="done"), usage=usage)  # type: ignore[assignment]
+        result = qa.ask_detailed("Question?")
+
+        summary = result["usage"]
+        assert summary["embedding_tokens"] == 5
+        assert summary["input_tokens"] == 34
+        assert summary["output_tokens"] == 12
+        assert summary["requests_count"] == 4
+        assert summary["tool_calls"] == 2
+        assert summary["cost_usd"] == pytest.approx(0.013)
+
+    def test_concurrent_runs_do_not_mix_usage(
+        self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient
+    ) -> None:
+        qa = _make_agent(mock_searcher, mock_llm_client)
+
+        class AsyncUsageAgent:
+            async def run(self, prompt: str, deps: Any = None, model_settings: Any = None) -> Any:
+                if prompt == "slow":
+                    await asyncio.sleep(0.01)
+                tokens = 100 if prompt == "slow" else 10
+                deps.collector.add_usage(
+                    phase="embedding",
+                    embedding_tokens=tokens,
+                    requests_count=1,
+                    cost_usd=Decimal("0.001"),
+                )
+                outer_tokens = tokens
+
+                class Result:
+                    output = AnswerResponse(answer=f"answer-{prompt}")
+                    usage = RunUsage(
+                        requests=1,
+                        input_tokens=outer_tokens,
+                        output_tokens=1,
+                        cost=Decimal("0.001"),
+                    )
+
+                    def all_messages(self) -> list[Any]:
+                        return []
+
+                return Result()
+
+        qa.agent = AsyncUsageAgent()  # type: ignore[assignment]
+
+        async def run_both() -> tuple[dict[str, Any], dict[str, Any]]:
+            return await asyncio.gather(
+                qa.ask_detailed_async("slow"),
+                qa.ask_detailed_async("fast"),
+            )
+
+        slow, fast = asyncio.run(run_both())
+        assert slow["usage"]["embedding_tokens"] == 100
+        assert slow["usage"]["input_tokens"] == 100
+        assert slow["usage"]["requests_count"] == 2
+        assert fast["usage"]["embedding_tokens"] == 10
+        assert fast["usage"]["input_tokens"] == 10
+        assert fast["usage"]["requests_count"] == 2
+
+    def test_get_related_chunks_reports_embedding_usage(
+        self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient
+    ) -> None:
+        qa = _make_agent(mock_searcher, mock_llm_client)
+        qa.default_mode = "hybrid"
+        collector = UsageCollector()
+        qa.get_related_chunks("q", collector=collector)
+        assert collector.summary.embedding_tokens == 5
+        assert collector.entries[0].phase == "embedding"
+
+    def test_get_related_chunks_bm25_reports_zero_usage(
+        self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient
+    ) -> None:
+        qa = _make_agent(mock_searcher, mock_llm_client)
+        qa.default_mode = "bm25"
+        collector = UsageCollector()
+        qa.get_related_chunks("q", collector=collector)
+        assert collector.summary.embedding_tokens == 0
+        assert collector.summary.requests_count == 0
+        assert collector.summary.cost_usd == Decimal(0)
 
 
 # =============================================================================

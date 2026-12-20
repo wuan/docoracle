@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -30,6 +32,7 @@ def _write_config(tmp_path: Path, antora_root: Path, store: Path) -> Path:
     config.write_text(
         f'sources:\n  antora_root: "{antora_root}"\n'
         f'vector_store:\n  path: "{store}"\n'
+        f'request_log:\n  path: "{tmp_path / "requests.db"}"\n'
         "embedding:\n  model: fake-model\n"
     )
     return config
@@ -43,7 +46,12 @@ class FakeLLMClient:
         self.calls: list[list[str]] = []
         FakeLLMClient.created.append(self)
 
-    def embed_batch(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
+    def embed_batch(
+        self,
+        texts: list[str],
+        batch_size: int = 32,
+        collector: object = None,
+    ) -> list[list[float]]:
         self.calls.append(list(texts))
         vectors: list[list[float]] = []
         for text in texts:
@@ -79,9 +87,28 @@ def test_cli_reingest_is_idempotent_and_force_reembeds(
     assert "Changed: 0" in first.output
     assert "Removed: 0" in first.output
     assert f"Embedded: {expected_chunks}" in first.output
+    assert "Usage:" in first.output
+    assert "cost: $0.000000" in first.output
     assert len(FakeLLMClient.created) == 1
     assert _embedded_count(FakeLLMClient.created[0].calls) == expected_chunks
     assert (store / "embedding_cache.pkl").exists()
+
+    conn = sqlite3.connect(str(tmp_path / "requests.db"))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = [dict(row) for row in conn.execute("SELECT * FROM requests ORDER BY id")]
+    finally:
+        conn.close()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["kind"] == "ingest"
+    assert row["source"] == "cli"
+    assert row["status"] == "ok"
+    assert row["request_text"] is None
+    assert row["model"] == "fake-model"
+    details = json.loads(row["details_json"])
+    assert details["force"] is False
+    assert details["embedded"] == expected_chunks
 
     second = runner.invoke(cli, ["--config", str(config), "ingest"])
     assert second.exit_code == 0, second.output

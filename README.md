@@ -25,6 +25,8 @@ Answer questions about your Antora/AsciiDoc documentation using LLM APIs.
 - **Source linking**: Answers include links to the original documentation (module:pages:page#section)
 - **Filtering**: Search within specific modules, components, or versions
 - **Structured outputs**: Type-safe LLM responses with Pydantic validation
+- **Per-request usage accounting**: Token counts and best-effort USD cost for ask, search, and ingest requests, surfaced in API responses, CLI output, and the web UI
+- **Local request log**: Every HTTP and CLI request is recorded in SQLite (`./data/requests.db` by default) with usage, timing, and request metadata (no generated answers or chunk text)
 
 ## Quick Start
 
@@ -48,6 +50,9 @@ embedding:
 vector_store:
   type: faiss
   path: ./data/vectorstore
+
+request_log:
+  path: ./data/requests.db  # Local SQLite request log
 
 sources:
   antora_root: ./antora-docs  # Path to your Antora project
@@ -159,6 +164,42 @@ The server will start at `http://localhost:8000`
 | POST | `/ask` | Ask a question |
 | POST | `/search` | Search similar chunks |
 
+#### Usage in API responses
+
+`POST /ask` and `POST /ingest` include an additive `usage` object alongside
+their existing fields. `POST /search` now returns an envelope (**breaking
+change**) with `results` and `usage`:
+
+```json
+{
+  "results": [
+    {
+      "text": "...",
+      "module": "ROOT",
+      "page_id": "ROOT:pages:index",
+      "link": "ROOT:pages:index",
+      "score": 0.91,
+      "sources": {"hybrid": 1}
+    }
+  ],
+  "usage": {
+    "input_tokens": 120,
+    "output_tokens": 45,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "embedding_tokens": 8,
+    "requests_count": 2,
+    "tool_calls": 0,
+    "cost_usd": 0.000123
+  }
+}
+```
+
+`cost_usd` is best-effort pricing from `genai-prices`; it is `null` when the
+model/provider pricing is unknown and `0.0` when a request made no model calls.
+Every HTTP request (`/ask`, `/search`, `/ingest`) is also written to the SQLite
+request log with `source="http"`.
+
 ### Web UI
 
 Open `http://localhost:8000/ui` in your browser to access the web interface.
@@ -167,6 +208,7 @@ Features:
 - Ask questions in natural language
 - Filter by module
 - View retrieved sources with links
+- See token usage and cost in each answer's result metadata (unknown pricing is shown as `unknown`)
 - Question history with local storage
 - Responsive design
 
@@ -196,6 +238,9 @@ Options:
   --force               Force re-ingest even if index exists
 ```
 
+Prints a usage/cost summary and records the request in SQLite with
+`source="cli"`.
+
 ### `ask`
 
 ```bash
@@ -214,6 +259,9 @@ Options:
   --show-context             Show retrieved context chunks
 ```
 
+Prints a usage/cost summary (with `cost: unknown` when pricing is unavailable)
+and records the request in SQLite with `source="cli"`.
+
 ### `search`
 
 ```bash
@@ -227,6 +275,8 @@ Options:
   --module TEXT                     Filter by module
   --retrieval [hybrid|semantic|bm25]  Retrieval mode (default from config: hybrid)
 ```
+
+Prints a usage/cost summary and records the request in SQLite with `source="cli"`.
 
 ### `info`
 
@@ -290,7 +340,9 @@ docoracle/
 │       │   ├── search_index.py    # SearchIndex Protocol, ScoredChunk, matches_filters
 │       │   ├── semantic_index.py  # FAISS-backed semantic index
 │       │   ├── bm25_index.py      # BM25 lexical index (German tokenizer)
-│       │   └── hybrid_searcher.py # Composes semantic + BM25 via RRF
+│       │   ├── hybrid_searcher.py # Composes semantic + BM25 via RRF
+│       │   ├── usage.py           # Per-request usage collection + pricing
+│       │   └── request_store.py   # SQLite request log (best-effort)
 │       ├── backends/              # Interchangeable answer backends
 │       │   ├── protocol.py        # AnswerBackend Protocol + shared result builder
 │       │   ├── engine.py          # QAEngine: retrieve-then-answer
@@ -330,6 +382,23 @@ vector_store:
   type: faiss              # Currently only FAISS supported
   path: ./data/vectorstore  # Storage directory
 ```
+
+### Request Log Settings
+
+```yaml
+request_log:
+  path: ./data/requests.db  # SQLite database (created on first request)
+```
+
+The request log stores one row per ask/search/ingest request from the HTTP
+server (`source: http`) or CLI (`source: cli`), including UTC timestamp,
+duration, backend/model, retrieval mode, options/counts, token and cost
+columns, a per-call usage breakdown JSON, status/error, and the request text
+(question or search text; ingest stores options only). Generated answers,
+reasoning, citations, and retrieved chunk text are never stored. Recording is
+best-effort: write failures are logged and never fail the request. The schema
+is created lazily with `PRAGMA user_version = 1`, WAL mode, and a busy timeout
+for concurrent CLI/server writers.
 
 ### Retrieval & Generation
 

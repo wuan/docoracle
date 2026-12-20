@@ -41,6 +41,12 @@ class VectorStoreConfig(BaseModel):
     path: str = Field("./data/vectorstore", description="Storage directory for vector store files")
 
 
+class RequestLogConfig(BaseModel):
+    """Local SQLite request-log configuration."""
+
+    path: str = Field("./data/requests.db", description="Path to the SQLite request log")
+
+
 class SourcesConfig(BaseModel):
     """Documentation sources configuration."""
 
@@ -290,6 +296,7 @@ class Config(BaseModel):
 
     embedding: EmbeddingConfig = Field(default_factory=lambda: EmbeddingConfig())  # type: ignore[arg-type]
     vector_store: VectorStoreConfig = Field(default_factory=lambda: VectorStoreConfig())  # type: ignore[arg-type]
+    request_log: RequestLogConfig = Field(default_factory=lambda: RequestLogConfig())  # type: ignore[arg-type]
     sources: SourcesConfig = Field(default_factory=lambda: SourcesConfig())  # type: ignore[arg-type]
     antora_site: AntoraSiteConfig = Field(default_factory=lambda: AntoraSiteConfig())  # type: ignore[arg-type]
     llm: LLMConfig = Field(default_factory=lambda: LLMConfig())  # type: ignore[arg-type]

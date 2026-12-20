@@ -16,6 +16,7 @@ from ..core.hybrid_searcher import VALID_MODES, HybridSearcher
 from ..core.llm_outputs import AnswerResponse
 from ..core.models import Chunk
 from ..core.search_index import ScoredChunk
+from ..core.usage import UsageCollector
 from .protocol import build_answer_result, build_filters
 
 DEFAULT_RETRIEVAL_MODE = "hybrid"
@@ -72,10 +73,15 @@ class QAEngine:
             raise ValueError(f"Invalid retrieval mode {mode!r}. Must be one of {VALID_MODES}.")
         return mode
 
-    def _query_embedding(self, question: str, mode: str) -> list[float] | None:
+    def _query_embedding(
+        self,
+        question: str,
+        mode: str,
+        collector: UsageCollector | None = None,
+    ) -> list[float] | None:
         """Embed the query only when the mode needs the semantic path."""
         if mode in ("hybrid", "semantic"):
-            return self.llm_client.embed([question])[0]
+            return self.llm_client.embed([question], collector=collector)[0]
         return None
 
     def _retrieve(
@@ -86,13 +92,14 @@ class QAEngine:
         version: str | None,
         k: int | None,
         retrieval: str | None,
+        collector: UsageCollector | None = None,
     ) -> tuple[str, list[ScoredChunk]]:
         mode = self._resolve_mode(retrieval)
         k = k or self.top_k
         filters = build_filters(module, component, version)
         results = self.searcher.search(
             query=question,
-            query_embedding=self._query_embedding(question, mode),
+            query_embedding=self._query_embedding(question, mode, collector),
             k=k,
             filters=filters or None,
             mode=mode,
@@ -111,17 +118,22 @@ class QAEngine:
         version: str | None = None,
         k: int | None = None,
         retrieval: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Answer a question and return the detailed, backend-agnostic result."""
-        mode, results = self._retrieve(question, module, component, version, k, retrieval)
+        active_collector = collector if collector is not None else UsageCollector()
+        mode, results = self._retrieve(
+            question, module, component, version, k, retrieval, active_collector
+        )
         context = self._build_context([r.chunk for r in results])
-        response = self._generate_answer(question, context)
+        response = self._generate_answer(question, context, active_collector)
         return build_answer_result(
             question=question,
             response=response,
             results=results,
             mode=mode,
             site_url=self.site_url,
+            usage=active_collector.summary,
         )
 
     async def ask_detailed_async(
@@ -132,30 +144,36 @@ class QAEngine:
         version: str | None = None,
         k: int | None = None,
         retrieval: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Async version of :meth:`ask_detailed`."""
-        mode, results = self._retrieve(question, module, component, version, k, retrieval)
+        active_collector = collector if collector is not None else UsageCollector()
+        mode, results = self._retrieve(
+            question, module, component, version, k, retrieval, active_collector
+        )
         context = self._build_context([r.chunk for r in results])
-        response = await self._generate_answer_async(question, context)
+        response = await self._generate_answer_async(question, context, active_collector)
         return build_answer_result(
             question=question,
             response=response,
             results=results,
             mode=mode,
             site_url=self.site_url,
+            usage=active_collector.summary,
         )
 
     def get_related_chunks(
         self,
         text: str,
         k: int = 5,
+        collector: UsageCollector | None = None,
         **filters: Any,
     ) -> list[ScoredChunk]:
         """Return chunks related to ``text`` using the default retrieval mode."""
         mode = self.default_mode
         return self.searcher.search(
             query=text,
-            query_embedding=self._query_embedding(text, mode),
+            query_embedding=self._query_embedding(text, mode, collector),
             k=k,
             filters=filters if filters else None,
             mode=mode,
@@ -220,7 +238,12 @@ class QAEngine:
             context = context[: self.max_context_length] + "...\n[Context truncated]"
         return context
 
-    def _generate_answer(self, question: str, context: str) -> AnswerResponse:
+    def _generate_answer(
+        self,
+        question: str,
+        context: str,
+        collector: UsageCollector | None = None,
+    ) -> AnswerResponse:
         """Generate a validated answer through the client's native structured path."""
         return self.llm_client.ask(
             question=question,
@@ -228,9 +251,15 @@ class QAEngine:
             model=self.config.generation.model,
             temperature=self.config.generation.temperature,
             system=self.config.prompts.system,
+            collector=collector,
         )  # type: ignore[return-value]
 
-    async def _generate_answer_async(self, question: str, context: str) -> AnswerResponse:
+    async def _generate_answer_async(
+        self,
+        question: str,
+        context: str,
+        collector: UsageCollector | None = None,
+    ) -> AnswerResponse:
         """Async version of :meth:`_generate_answer`."""
         return await self.llm_client.ask_async(
             question=question,
@@ -238,4 +267,5 @@ class QAEngine:
             model=self.config.generation.model,
             temperature=self.config.generation.temperature,
             system=self.config.prompts.system,
+            collector=collector,
         )  # type: ignore[return-value]

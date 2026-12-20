@@ -14,7 +14,7 @@ class _FakeLLMClient:
         self.last_question = None
         self.last_context = None
 
-    def embed(self, texts):
+    def embed(self, texts, collector=None):
         # Return zero vectors regardless of input.
         return [[0.0] * 4 for _ in texts]
 
@@ -27,6 +27,7 @@ class _FakeLLMClient:
         temperature=None,
         max_tokens=None,
         system=None,
+        collector=None,
     ):
         from docoracle.core.llm_outputs import AnswerResponse
 

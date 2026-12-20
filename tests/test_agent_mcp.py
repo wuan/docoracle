@@ -93,7 +93,12 @@ class _StubSearcher:
 
 
 class _StubLLM:
-    def embed(self, texts: list[str], model: str | None = None) -> list[list[float]]:
+    def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        collector: Any = None,
+    ) -> list[list[float]]:
         return [[0.0, 0.0] for _ in texts]
 
     def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:

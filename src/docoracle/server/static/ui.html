@@ -250,6 +250,24 @@
             color: var(--text-secondary);
         }
 
+        .usage {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            padding: 0.3rem 0.7rem;
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+        }
+
+        .usage-value {
+            color: var(--text-primary);
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+        }
+
         .confidence-value {
             color: var(--text-primary);
             font-weight: 600;
@@ -605,11 +623,55 @@
             return DOMPurify.sanitize(rawHtml);
         }
 
+        // Render token usage and cost. A null cost means pricing is unknown
+        // and must be shown as "unknown" rather than as zero.
+        function formatUsageCost(costUsd) {
+            if (costUsd === null || costUsd === undefined) return 'unknown';
+            const numeric = Number(costUsd);
+            if (!Number.isFinite(numeric)) return 'unknown';
+            return '$' + numeric.toFixed(6);
+        }
+
+        function renderUsageMeta(usage) {
+            if (!usage || typeof usage !== 'object') return '';
+            const toCount = value => {
+                const numeric = Number(value);
+                return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+            };
+            const inputTokens = toCount(usage.input_tokens);
+            const outputTokens = toCount(usage.output_tokens);
+            const embeddingTokens = toCount(usage.embedding_tokens);
+            const parts = [];
+            if (inputTokens || outputTokens) {
+                parts.push(`${inputTokens} in / ${outputTokens} out`);
+            }
+            if (embeddingTokens) {
+                parts.push(`${embeddingTokens} embedding`);
+            }
+            if (parts.length === 0) {
+                parts.push('0 tokens');
+            }
+            const costText = formatUsageCost(usage.cost_usd);
+            return `
+                <span class="usage" title="Request usage">
+                    <span>Tokens</span>
+                    <span class="usage-value">${escapeHtml(parts.join(' / '))}</span>
+                    <span>Cost</span>
+                    <span class="usage-value">${escapeHtml(costText)}</span>
+                </span>
+            `;
+        }
+
         // Render the LLM-supplied metadata: confidence badge (with a
-        // colour-coded bar) and any citations the model returned. The
+        // colour-coded bar), usage, and any citations the model returned. The
         // retrieved chunk sources are shown separately below.
         function renderResultMeta(data) {
             const parts = [];
+
+            const usageHtml = renderUsageMeta(data.usage);
+            if (usageHtml) {
+                parts.push(usageHtml);
+            }
 
             const conf = typeof data.confidence === 'number' ? data.confidence : null;
             if (conf !== null) {

@@ -5,6 +5,9 @@ replaced with lightweight fakes so the tests exercise the HTTP layer only:
 request validation, response shapes, error mapping, and caching behavior.
 """
 
+import json
+import sqlite3
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,10 +69,28 @@ class FakeBackend:
         self.related_calls: list[dict] = []
 
     async def ask_detailed_async(self, **kwargs) -> dict:
+        collector = kwargs.pop("collector", None)
+        if collector is not None:
+            collector.add_usage(
+                phase="chat",
+                model="test-model",
+                input_tokens=12,
+                output_tokens=3,
+                requests_count=1,
+                cost_usd=Decimal("0.0015"),
+            )
         return dict(self.ask_result, **kwargs)
 
-    def get_related_chunks(self, text: str, k: int = 5, **filters):
+    def get_related_chunks(self, text: str, k: int = 5, collector=None, **filters):
         self.related_calls.append({"text": text, "k": k, **filters})
+        if collector is not None and self.default_mode != "bm25":
+            collector.add_usage(
+                phase="embedding",
+                model="mistral-embed",
+                embedding_tokens=9,
+                requests_count=1,
+                cost_usd=Decimal("0.0005"),
+            )
         return [
             SimpleNamespace(
                 chunk=chunk,
@@ -81,7 +102,7 @@ class FakeBackend:
 
 
 @pytest.fixture
-def fake_parts(monkeypatch):
+def fake_parts(monkeypatch, tmp_path: Path):
     """Install fakes into the server module and reset them after the test."""
     searcher = FakeSearcher([_chunk(), _chunk("Second chunk", module="nav")])
     backend = FakeBackend(
@@ -106,11 +127,14 @@ def fake_parts(monkeypatch):
         },
         chunks=searcher.chunks,
     )
-    monkeypatch.setattr(server_main, "_config", Config())
+    config = Config()
+    db_path = tmp_path / "requests.db"
+    config.request_log.path = str(db_path)
+    monkeypatch.setattr(server_main, "_config", config)
     monkeypatch.setattr(server_main, "_searcher", searcher)
     monkeypatch.setattr(server_main, "_backend", backend)
     monkeypatch.setattr(server_main, "_llm_client", object())
-    return SimpleNamespace(searcher=searcher, backend=backend)
+    return SimpleNamespace(searcher=searcher, backend=backend, config=config, db_path=db_path)
 
 
 @pytest.fixture
@@ -165,8 +189,16 @@ class FakeIngestLLM:
     def __init__(self, *args, **kwargs):
         pass
 
-    def embed_batch(self, texts, batch_size: int = 32):
+    def embed_batch(self, texts, batch_size: int = 32, collector=None):
         FakeIngestLLM.calls.append(list(texts))
+        if collector is not None:
+            collector.add_usage(
+                phase="embedding",
+                model="fake-model",
+                embedding_tokens=sum(len(text) for text in texts),
+                requests_count=1,
+                cost_usd=Decimal("0.001"),
+            )
         return [[float(len(text)), 1.0, 0.5, 0.25] for text in texts]
 
 
@@ -177,7 +209,7 @@ class LiveBackend:
         self.searcher = searcher
         self.default_mode = "hybrid"
 
-    def get_related_chunks(self, text: str, k: int = 5, **filters):
+    def get_related_chunks(self, text: str, k: int = 5, collector=None, **filters):
         mode = self.default_mode
         return self.searcher.search(
             query=text,
@@ -240,6 +272,15 @@ def _flatten_calls(calls: list[list[str]]) -> list[str]:
     return [text for call in calls for text in call]
 
 
+def _read_rows(db_path: Path) -> list[dict]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(row) for row in conn.execute("SELECT * FROM requests ORDER BY id")]
+    finally:
+        conn.close()
+
+
 def test_ingest_synchronizes_store_and_updates_live_state(
     client: TestClient, tmp_path: Path, monkeypatch
 ):
@@ -253,6 +294,7 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     store = tmp_path / "store"
     config = Config()
     config.vector_store.path = str(store)
+    config.request_log.path = str(tmp_path / "requests.db")
     config.embedding.model = "fake-model"
     searcher = HybridSearcher()
     monkeypatch.setattr(server_main, "_config", config)
@@ -270,6 +312,9 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     assert first_body["chunks_embedded"] == total
     assert first_body["chunks_changed"] == 0
     assert first_body["chunks_removed"] == 0
+    assert first_body["usage"]["embedding_tokens"] > 0
+    assert first_body["usage"]["requests_count"] == 1
+    assert first_body["usage"]["cost_usd"] == pytest.approx(0.001)
     assert len(_flatten_calls(FakeIngestLLM.calls)) == total
     assert (store / "embedding_cache.pkl").exists()
 
@@ -283,6 +328,9 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     assert second_body["chunks_removed"] == 0
     assert second_body["chunks_embedded"] == 0
     assert second_body["total_chunks"] == total
+    assert second_body["usage"]["embedding_tokens"] == 0
+    assert second_body["usage"]["requests_count"] == 0
+    assert second_body["usage"]["cost_usd"] == 0.0
     assert FakeIngestLLM.calls == []
 
     # Changed page replaces its chunk and is immediately visible to search/ask.
@@ -303,11 +351,11 @@ def test_ingest_synchronizes_store_and_updates_live_state(
         "/search", json={"text": "ALPHA-NEWTOKEN", "k": 5, "retrieval": "bm25"}
     )
     assert search_new.status_code == 200
-    assert any("ALPHA-NEWTOKEN" in hit["text"] for hit in search_new.json())
+    assert any("ALPHA-NEWTOKEN" in hit["text"] for hit in search_new.json()["results"])
     search_old = client.post(
         "/search", json={"text": "ALPHA-OLDTOKEN", "k": 10, "retrieval": "bm25"}
     )
-    assert not any("ALPHA-OLDTOKEN" in hit["text"] for hit in search_old.json())
+    assert not any("ALPHA-OLDTOKEN" in hit["text"] for hit in search_old.json()["results"])
     ask = client.post("/ask", json={"question": "ALPHA-NEWTOKEN", "k": 5, "retrieval": "bm25"})
     assert ask.status_code == 200
     assert any(
@@ -328,7 +376,7 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     total_after_add = added_body["total_chunks"]
     assert total_after_add == total + added_body["chunks_added"]
     search_gamma = client.post("/search", json={"text": "GAMMATOKEN", "k": 5, "retrieval": "bm25"})
-    assert any("GAMMATOKEN" in hit["text"] for hit in search_gamma.json())
+    assert any("GAMMATOKEN" in hit["text"] for hit in search_gamma.json()["results"])
 
     # Deleted page is pruned and immediately absent from search.
     gamma_path.unlink()
@@ -345,7 +393,7 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     search_gamma_after = client.post(
         "/search", json={"text": "GAMMATOKEN", "k": 10, "retrieval": "bm25"}
     )
-    assert not any("GAMMATOKEN" in hit["text"] for hit in search_gamma_after.json())
+    assert not any("GAMMATOKEN" in hit["text"] for hit in search_gamma_after.json()["results"])
     info = client.get("/info").json()
     assert info["total_chunks"] == removed_body["total_chunks"]
 
@@ -358,6 +406,8 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     assert forced_body["chunks_changed"] == 0
     assert forced_body["chunks_removed"] == 0
     assert forced_body["chunks_embedded"] == forced_body["total_chunks"]
+    assert forced_body["usage"]["embedding_tokens"] > 0
+    assert forced_body["usage"]["requests_count"] == 1
     assert len(_flatten_calls(FakeIngestLLM.calls)) == forced_body["total_chunks"]
 
 
@@ -398,6 +448,22 @@ def test_ask_returns_detailed_response(client: TestClient):
     assert detail["text_preview"].endswith("...")
     assert len(detail["text_preview"]) == 203
     assert detail["sources"] == {"hybrid": 1}
+
+
+def test_ask_response_includes_usage(client: TestClient):
+    response = client.post("/ask", json={"question": "How do I configure it?"})
+    assert response.status_code == 200
+    usage = response.json()["usage"]
+    assert usage == {
+        "input_tokens": 12,
+        "output_tokens": 3,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "embedding_tokens": 0,
+        "requests_count": 1,
+        "tool_calls": 0,
+        "cost_usd": pytest.approx(0.0015),
+    }
 
 
 def test_ask_short_text_not_truncated(client: TestClient, fake_parts):
@@ -442,7 +508,9 @@ def test_ask_passes_filters_and_k_to_backend(client: TestClient, fake_parts):
 def test_search_returns_ranked_results(client: TestClient):
     response = client.post("/search", json={"text": "chunks", "k": 2})
     assert response.status_code == 200
-    results = response.json()
+    body = response.json()
+    assert set(body) == {"results", "usage"}
+    results = body["results"]
     assert len(results) == 2
     first = results[0]
     assert first["module"] == "ROOT"
@@ -450,6 +518,18 @@ def test_search_returns_ranked_results(client: TestClient):
     assert first["link"] == "ROOT:pages:index"
     assert first["score"] == 1.0
     assert first["sources"] == {"hybrid": 1}
+    assert body["usage"]["embedding_tokens"] == 9
+    assert body["usage"]["requests_count"] == 1
+    assert body["usage"]["cost_usd"] == pytest.approx(0.0005)
+
+
+def test_search_bm25_reports_zero_usage(client: TestClient):
+    response = client.post("/search", json={"text": "chunks", "k": 2, "retrieval": "bm25"})
+    assert response.status_code == 200
+    usage = response.json()["usage"]
+    assert usage["embedding_tokens"] == 0
+    assert usage["requests_count"] == 0
+    assert usage["cost_usd"] == 0.0
 
 
 def test_search_truncates_long_text(client: TestClient, fake_parts):
@@ -458,7 +538,7 @@ def test_search_truncates_long_text(client: TestClient, fake_parts):
     fake_parts.searcher.chunks[:] = [_chunk(long_text)]
     response = client.post("/search", json={"text": "q", "k": 1})
     assert response.status_code == 200
-    body = response.json()[0]
+    body = response.json()["results"][0]
     assert body["text"].endswith("...")
     assert len(body["text"]) == 503
 
@@ -478,6 +558,127 @@ def test_search_sets_backend_mode_and_module_filter(client: TestClient, fake_par
 
 
 # -----------------------------------------------------------------------------
+# HTTP request recording
+# -----------------------------------------------------------------------------
+
+
+def test_http_ask_and_search_requests_are_recorded(client: TestClient, fake_parts):
+    ask = client.post("/ask", json={"question": "recorded question", "module": "nav", "k": 2})
+    assert ask.status_code == 200
+    search = client.post("/search", json={"text": "recorded search", "k": 1})
+    assert search.status_code == 200
+
+    rows = _read_rows(fake_parts.db_path)
+    assert [row["kind"] for row in rows] == ["ask", "search"]
+
+    ask_row = rows[0]
+    assert ask_row["source"] == "http"
+    assert ask_row["status"] == "ok"
+    assert ask_row["request_text"] == "recorded question"
+    assert ask_row["backend"] == "engine"
+    assert ask_row["model"] == fake_parts.config.generation.model
+    assert ask_row["retrieval_mode"] == "hybrid"
+    assert ask_row["input_tokens"] == 12
+    assert ask_row["output_tokens"] == 3
+    assert ask_row["requests_count"] == 1
+    assert ask_row["cost_usd"] == pytest.approx(0.0015)
+    assert json.loads(ask_row["usage_json"])[0]["phase"] == "chat"
+    ask_details = json.loads(ask_row["details_json"])
+    assert ask_details["module"] == "nav"
+    assert ask_details["k"] == 2
+    assert ask_details["retrieved_count"] == 2
+    ask_dump = json.dumps(ask_row)
+    assert "an answer" not in ask_dump
+    assert "Some documentation text." not in ask_dump
+
+    search_row = rows[1]
+    assert search_row["source"] == "http"
+    assert search_row["status"] == "ok"
+    assert search_row["request_text"] == "recorded search"
+    assert search_row["retrieval_mode"] == "hybrid"
+    assert search_row["embedding_tokens"] == 9
+    assert search_row["requests_count"] == 1
+    assert search_row["cost_usd"] == pytest.approx(0.0005)
+    assert json.loads(search_row["usage_json"])[0]["phase"] == "embedding"
+    search_details = json.loads(search_row["details_json"])
+    assert search_details["k"] == 1
+    assert search_details["result_count"] == 1
+    assert "Some documentation text." not in json.dumps(search_row)
+
+
+def test_http_ingest_request_is_recorded(client: TestClient, tmp_path: Path, monkeypatch):
+    component = _write_antora_component(tmp_path, {"alpha.adoc": "= Alpha\n\nALPHA-TOKEN intro.\n"})
+    store = tmp_path / "store"
+    config = Config()
+    config.vector_store.path = str(store)
+    config.request_log.path = str(tmp_path / "requests.db")
+    config.embedding.model = "fake-model"
+    searcher = HybridSearcher()
+    monkeypatch.setattr(server_main, "_config", config)
+    monkeypatch.setattr(server_main, "_searcher", searcher)
+    monkeypatch.setattr(server_main, "_backend", LiveBackend(searcher))
+    monkeypatch.setattr(server_main, "StructuredLLMClient", FakeIngestLLM)
+    FakeIngestLLM.calls.clear()
+
+    response = client.post("/ingest", json={"antora_root": str(component)})
+    assert response.status_code == 200
+    body = response.json()
+
+    rows = _read_rows(Path(config.request_log.path))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["kind"] == "ingest"
+    assert row["source"] == "http"
+    assert row["status"] == "ok"
+    assert row["request_text"] is None
+    assert row["model"] == "fake-model"
+    assert row["embedding_tokens"] == body["usage"]["embedding_tokens"] > 0
+    assert row["requests_count"] == body["usage"]["requests_count"] == 1
+    assert row["cost_usd"] == pytest.approx(body["usage"]["cost_usd"])
+    details = json.loads(row["details_json"])
+    assert details["antora_root"] == str(component)
+    assert details["chunk_size"] == config.embedding.chunk_size
+    assert details["overlap"] == config.embedding.chunk_overlap
+    assert details["force"] is False
+    assert details["added"] == body["chunks_added"]
+    assert details["embedded"] == body["chunks_embedded"]
+    assert details["total_chunks"] == body["total_chunks"]
+
+
+def test_failed_http_ask_is_recorded_with_partial_usage(
+    client: TestClient, fake_parts, monkeypatch
+):
+    async def failing_ask(**kwargs):
+        collector = kwargs["collector"]
+        collector.add_usage(
+            phase="embedding",
+            model="mistral-embed",
+            embedding_tokens=11,
+            requests_count=1,
+            cost_usd=Decimal("0.0005"),
+        )
+        raise RuntimeError("generation failed after embedding")
+
+    monkeypatch.setattr(fake_parts.backend, "ask_detailed_async", failing_ask)
+    raw_client = TestClient(app, raise_server_exceptions=False)
+    response = raw_client.post("/ask", json={"question": "failed question"})
+    assert response.status_code == 500
+
+    rows = _read_rows(fake_parts.db_path)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["kind"] == "ask"
+    assert row["source"] == "http"
+    assert row["status"] == "error"
+    assert "generation failed after embedding" in row["error"]
+    assert row["request_text"] == "failed question"
+    assert row["embedding_tokens"] == 11
+    assert row["requests_count"] == 1
+    assert row["cost_usd"] == pytest.approx(0.0005)
+    assert json.loads(row["usage_json"])[0]["phase"] == "embedding"
+
+
+# -----------------------------------------------------------------------------
 # UI serving
 # -----------------------------------------------------------------------------
 
@@ -492,6 +693,17 @@ def test_ui_routes_serve_html_with_sri_attributes(client: TestClient):
         # CDN scripts must keep their Subresource Integrity attributes
         assert 'integrity="sha384-' in body
         assert 'crossorigin="anonymous"' in body
+
+
+def test_ui_renders_usage_and_handles_missing_or_unknown_cost(client: TestClient):
+    body = client.get("/ui").text
+    assert "renderUsageMeta(data.usage)" in body
+    assert "usage.cost_usd" in body
+    assert "if (!usage || typeof usage !== 'object') return '';" in body
+    assert "if (costUsd === null || costUsd === undefined) return 'unknown';" in body
+    assert 'class="usage"' in body
+    assert "0 tokens" in body
+    assert "Cost" in body
 
 
 def test_ui_returns_404_fallback_when_file_missing(client: TestClient, monkeypatch):

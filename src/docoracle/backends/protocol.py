@@ -12,6 +12,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from ..core.llm_outputs import AnswerResponse
 from ..core.search_index import ScoredChunk
+from ..core.usage import UsageCollector, UsageSummary
 
 
 @runtime_checkable
@@ -32,6 +33,7 @@ class AnswerBackend(Protocol):
         version: str | None = None,
         k: int | None = None,
         retrieval: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Answer ``question`` and return the detailed, engine-shaped result."""
         ...
@@ -44,6 +46,7 @@ class AnswerBackend(Protocol):
         version: str | None = None,
         k: int | None = None,
         retrieval: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> dict[str, Any]:
         """Async version of :meth:`ask_detailed`."""
         ...
@@ -52,6 +55,7 @@ class AnswerBackend(Protocol):
         self,
         text: str,
         k: int = 5,
+        collector: UsageCollector | None = None,
         **filters: Any,
     ) -> list[ScoredChunk]:
         """Return scored chunks related to ``text`` using the default mode."""
@@ -99,6 +103,7 @@ def build_answer_result(
     results: list[ScoredChunk],
     mode: str,
     site_url: str | None,
+    usage: UsageSummary | None = None,
 ) -> dict[str, Any]:
     """Shape an :class:`AnswerResponse` and its chunks into the detailed result.
 
@@ -106,6 +111,7 @@ def build_answer_result(
     by every backend.
     """
     results = dedupe_scored_chunks(results)
+    usage_summary = usage if usage is not None else UsageSummary()
     return {
         "question": question,
         "answer": response.answer,
@@ -128,4 +134,5 @@ def build_answer_result(
         ],
         "retrieved_count": len(results),
         "retrieval_mode": mode,
+        "usage": usage_summary.to_dict(),
     }

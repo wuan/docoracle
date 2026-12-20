@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -22,6 +23,12 @@ from docoracle.core.hybrid_searcher import VALID_MODES, HybridSearcher
 from docoracle.core.ingestion import IngestionError, NoDocumentsError
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
+from docoracle.core.request_store import RequestStore
+from docoracle.core.usage import (
+    UsageCollector,
+    UsageSummary,
+    summary_from_dict,
+)
 
 # Load environment variables from .env file
 load_dotenv()
@@ -139,6 +146,17 @@ class SourceLink(BaseModel):
     )
 
 
+class UsageInfo(BaseModel):
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    embedding_tokens: int = 0
+    requests_count: int = 0
+    tool_calls: int = 0
+    cost_usd: float | None = None
+
+
 class AskResponse(BaseModel):
     question: str
     answer: str
@@ -160,6 +178,7 @@ class AskResponse(BaseModel):
     source_details: list[SourceLink]
     retrieved_count: int
     retrieval_mode: str
+    usage: UsageInfo = Field(default_factory=UsageInfo)
 
 
 class SearchResult(BaseModel):
@@ -173,6 +192,11 @@ class SearchResult(BaseModel):
     sources: dict[str, int] = Field(default_factory=dict)
 
 
+class SearchResponse(BaseModel):
+    results: list[SearchResult]
+    usage: UsageInfo = Field(default_factory=UsageInfo)
+
+
 class IngestResponse(BaseModel):
     status: str
     chunks_added: int
@@ -181,6 +205,7 @@ class IngestResponse(BaseModel):
     chunks_embedded: int = 0
     total_chunks: int
     message: str | None = None
+    usage: UsageInfo = Field(default_factory=UsageInfo)
 
 
 # Create FastAPI app
@@ -218,6 +243,83 @@ app.add_middleware(
 
 def _invalid_retrieval_detail(value: str) -> str:
     return f"Invalid retrieval mode {value!r}. Must be one of {VALID_MODES}."
+
+
+def _usage_info(value: Any) -> UsageInfo:
+    if isinstance(value, UsageInfo):
+        return value
+    if isinstance(value, UsageCollector):
+        data: Any = value.to_summary_dict()
+    elif isinstance(value, UsageSummary):
+        data = value.to_dict()
+    elif isinstance(value, dict):
+        data = cast(dict[str, Any], value)
+    else:
+        data = UsageSummary().to_dict()
+    return UsageInfo.model_validate(data)
+
+
+def _error_text(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _record_success(
+    *,
+    config: Config,
+    kind: str,
+    duration_ms: float,
+    backend: str | None,
+    model: str | None,
+    retrieval_mode: str | None,
+    request_text: str | None,
+    collector: UsageCollector,
+    details: dict[str, Any],
+    result_usage: Any = None,
+) -> None:
+    summary: UsageSummary | None = None
+    if not collector.entries and isinstance(result_usage, dict):
+        summary = summary_from_dict(cast(dict[str, Any], result_usage))
+    RequestStore(config.request_log.path).record(
+        kind=kind,
+        source="http",
+        status="ok",
+        duration_ms=duration_ms,
+        backend=backend,
+        model=model,
+        retrieval_mode=retrieval_mode,
+        request_text=request_text,
+        collector=collector if summary is None else None,
+        usage=summary,
+        details=details,
+    )
+
+
+def _record_error(
+    *,
+    config: Config,
+    kind: str,
+    duration_ms: float,
+    backend: str | None,
+    model: str | None,
+    retrieval_mode: str | None,
+    request_text: str | None,
+    collector: UsageCollector,
+    details: dict[str, Any],
+    error: str,
+) -> None:
+    RequestStore(config.request_log.path).record(
+        kind=kind,
+        source="http",
+        status="error",
+        error=error,
+        duration_ms=duration_ms,
+        backend=backend,
+        model=model,
+        retrieval_mode=retrieval_mode,
+        request_text=request_text,
+        collector=collector,
+        details=details,
+    )
 
 
 @app.get("/health")
@@ -274,12 +376,20 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     searcher = get_searcher()
     loader = AntoraLoader(request.antora_root)
     llm_client: StructuredLLMClient | None = None
+    collector = UsageCollector()
+    details: dict[str, Any] = {
+        "antora_root": request.antora_root,
+        "chunk_size": chunk_size,
+        "overlap": overlap,
+        "force": request.force,
+    }
+    start = time.perf_counter()
 
     def _embed(texts: list[str]) -> list[list[float]]:
         nonlocal llm_client
         if llm_client is None:
             llm_client = StructuredLLMClient()
-        return llm_client.embed_batch(texts, batch_size=32)
+        return llm_client.embed_batch(texts, batch_size=32, collector=collector)
 
     try:
         result = ingest_store(
@@ -293,9 +403,69 @@ async def ingest(request: IngestRequest) -> IngestResponse:
             force=request.force,
         )
     except NoDocumentsError as e:
+        _record_error(
+            config=config,
+            kind="ingest",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            backend=None,
+            model=config.embedding.model,
+            retrieval_mode=None,
+            request_text=None,
+            collector=collector,
+            details=details,
+            error=_error_text(e),
+        )
         raise HTTPException(status_code=404, detail=str(e)) from e
     except IngestionError as e:
+        _record_error(
+            config=config,
+            kind="ingest",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            backend=None,
+            model=config.embedding.model,
+            retrieval_mode=None,
+            request_text=None,
+            collector=collector,
+            details=details,
+            error=_error_text(e),
+        )
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        _record_error(
+            config=config,
+            kind="ingest",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            backend=None,
+            model=config.embedding.model,
+            retrieval_mode=None,
+            request_text=None,
+            collector=collector,
+            details=details,
+            error=_error_text(e),
+        )
+        raise
+
+    duration_ms = (time.perf_counter() - start) * 1000
+    details.update(
+        {
+            "added": result.added,
+            "changed": result.changed,
+            "removed": result.removed,
+            "embedded": result.embedded,
+            "total_chunks": result.total_chunks,
+        }
+    )
+    _record_success(
+        config=config,
+        kind="ingest",
+        duration_ms=duration_ms,
+        backend=None,
+        model=config.embedding.model,
+        retrieval_mode=None,
+        request_text=None,
+        collector=collector,
+        details=details,
+    )
 
     return IngestResponse(
         status="success",
@@ -310,6 +480,7 @@ async def ingest(request: IngestRequest) -> IngestResponse:
             f"changed {result.changed}, removed {result.removed}, "
             f"embedded {result.embedded})"
         ),
+        usage=_usage_info(collector),
     )
 
 
@@ -319,21 +490,49 @@ async def ask(request: AskRequest):
     retrieval = request.retrieval
     if retrieval is not None and retrieval not in VALID_MODES:
         raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
+    config = _get_config()
     backend = get_backend()
+    collector = UsageCollector()
+    details: dict[str, Any] = {
+        "module": request.module,
+        "component": request.component,
+        "version": request.version,
+        "k": request.k,
+        "show_sources": request.show_sources,
+        "show_context": request.show_context,
+    }
+    start = time.perf_counter()
 
     # Must use the async path: this handler runs on FastAPI's event loop, and
     # the sync backend path uses pydantic-ai's sync wrappers, which raise
     # ``RuntimeError: This event loop is already running.`` when invoked from
     # async code.
-    result = await backend.ask_detailed_async(
-        question=request.question,
-        module=request.module,
-        component=request.component,
-        version=request.version,
-        k=request.k,
-        retrieval=retrieval,
-    )
+    try:
+        result = await backend.ask_detailed_async(
+            question=request.question,
+            module=request.module,
+            component=request.component,
+            version=request.version,
+            k=request.k,
+            retrieval=retrieval,
+            collector=collector,
+        )
+    except Exception as exc:
+        _record_error(
+            config=config,
+            kind="ask",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            backend=config.docoracle.backend,
+            model=config.generation.model,
+            retrieval_mode=retrieval or config.retrieval.mode,
+            request_text=request.question,
+            collector=collector,
+            details=details,
+            error=_error_text(exc),
+        )
+        raise
 
+    duration_ms = (time.perf_counter() - start) * 1000
     source_details: list[SourceLink] = []
     for chunk in result.get("chunk_details", []):
         source_details.append(
@@ -351,6 +550,21 @@ async def ask(request: AskRequest):
             )
         )
 
+    retrieval_mode = result.get("retrieval_mode", "hybrid")
+    details["retrieved_count"] = result.get("retrieved_count", 0)
+    _record_success(
+        config=config,
+        kind="ask",
+        duration_ms=duration_ms,
+        backend=config.docoracle.backend,
+        model=config.generation.model,
+        retrieval_mode=retrieval_mode,
+        request_text=request.question,
+        collector=collector,
+        details=details,
+        result_usage=result.get("usage"),
+    )
+
     return AskResponse(
         question=result["question"],
         answer=result["answer"],
@@ -360,7 +574,8 @@ async def ask(request: AskRequest):
         sources=result.get("sources", []),
         source_details=source_details,
         retrieved_count=result.get("retrieved_count", 0),
-        retrieval_mode=result.get("retrieval_mode", "hybrid"),
+        retrieval_mode=retrieval_mode,
+        usage=_usage_info(result.get("usage") if result.get("usage") is not None else collector),
     )
 
 
@@ -370,7 +585,14 @@ async def search(request: SearchRequest):
     retrieval = request.retrieval
     if retrieval is not None and retrieval not in VALID_MODES:
         raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
+    config = _get_config()
     backend = get_backend()
+    collector = UsageCollector()
+    details: dict[str, Any] = {
+        "k": request.k,
+        "module": request.module,
+        "retrieval": retrieval,
+    }
 
     if retrieval:
         backend.default_mode = retrieval
@@ -379,13 +601,45 @@ async def search(request: SearchRequest):
     if request.module:
         filters["module"] = request.module
 
-    results = backend.get_related_chunks(
-        request.text,
-        k=request.k,
-        **filters,
+    start = time.perf_counter()
+    try:
+        results = backend.get_related_chunks(
+            request.text,
+            k=request.k,
+            collector=collector,
+            **filters,
+        )
+    except Exception as exc:
+        _record_error(
+            config=config,
+            kind="search",
+            duration_ms=(time.perf_counter() - start) * 1000,
+            backend=config.docoracle.backend,
+            model=config.embedding.model,
+            retrieval_mode=retrieval or getattr(backend, "default_mode", None),
+            request_text=request.text,
+            collector=collector,
+            details=details,
+            error=_error_text(exc),
+        )
+        raise
+
+    duration_ms = (time.perf_counter() - start) * 1000
+    details["result_count"] = len(results)
+    retrieval_mode = retrieval or getattr(backend, "default_mode", None)
+    _record_success(
+        config=config,
+        kind="search",
+        duration_ms=duration_ms,
+        backend=config.docoracle.backend,
+        model=config.embedding.model,
+        retrieval_mode=retrieval_mode,
+        request_text=request.text,
+        collector=collector,
+        details=details,
     )
 
-    return [
+    search_results = [
         SearchResult(
             text=scored.chunk.text[:500] + "..."
             if len(scored.chunk.text) > 500
@@ -400,6 +654,7 @@ async def search(request: SearchRequest):
         )
         for scored in results
     ]
+    return SearchResponse(results=search_results, usage=_usage_info(collector))
 
 
 # Mount static files for frontend
