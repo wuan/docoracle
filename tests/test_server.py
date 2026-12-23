@@ -140,8 +140,11 @@ def fake_parts(monkeypatch, tmp_path: Path):
     db_path = tmp_path / "requests.db"
     config.request_log.path = str(db_path)
     monkeypatch.setattr(server_main, "_config", config)
-    monkeypatch.setattr(server_main, "_searcher", searcher)
-    monkeypatch.setattr(server_main, "_backend", backend)
+    monkeypatch.setattr(
+        server_main,
+        "_state",
+        server_main.ServerState(searcher=searcher, backend=backend, marker_id=None),
+    )
     monkeypatch.setattr(server_main, "_llm_client", object())
     return SimpleNamespace(searcher=searcher, backend=backend, config=config, db_path=db_path)
 
@@ -307,8 +310,11 @@ def test_ingest_synchronizes_store_and_updates_live_state(
     config.embedding.model = "fake-model"
     searcher = HybridSearcher()
     monkeypatch.setattr(server_main, "_config", config)
-    monkeypatch.setattr(server_main, "_searcher", searcher)
-    monkeypatch.setattr(server_main, "_backend", LiveBackend(searcher))
+    monkeypatch.setattr(
+        server_main,
+        "_state",
+        server_main.ServerState(searcher=searcher, backend=LiveBackend(searcher), marker_id=None),
+    )
     monkeypatch.setattr(server_main, "StructuredLLMClient", FakeIngestLLM)
     FakeIngestLLM.calls.clear()
 
@@ -662,8 +668,11 @@ def test_http_ingest_request_is_recorded(client: TestClient, tmp_path: Path, mon
     config.embedding.model = "fake-model"
     searcher = HybridSearcher()
     monkeypatch.setattr(server_main, "_config", config)
-    monkeypatch.setattr(server_main, "_searcher", searcher)
-    monkeypatch.setattr(server_main, "_backend", LiveBackend(searcher))
+    monkeypatch.setattr(
+        server_main,
+        "_state",
+        server_main.ServerState(searcher=searcher, backend=LiveBackend(searcher), marker_id=None),
+    )
     monkeypatch.setattr(server_main, "StructuredLLMClient", FakeIngestLLM)
     FakeIngestLLM.calls.clear()
 

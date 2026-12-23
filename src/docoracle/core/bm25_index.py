@@ -20,6 +20,7 @@ import numpy as np  # type: ignore[import-untyped]
 import Stemmer  # type: ignore[import-untyped]
 from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
 
+from .atomic_io import atomic_write
 from .models import Chunk
 from .search_index import ScoredChunk, matches_filters
 
@@ -389,22 +390,24 @@ class BM25Index:
         path.mkdir(parents=True, exist_ok=True)
         if self._bm25 is None:
             raise ValueError("No BM25 index to save. Call add() first.")
-        with open(path / "bm25.pkl", "wb") as f:
-            pickle.dump(
-                {
-                    "bm25": self._bm25,
-                    "chunk_ids": self._chunk_ids,
-                    "tokenized_corpus": self._tokenized_corpus,
-                    "params": {
-                        "k1": self.k1,
-                        "b": self.b,
-                        "stemming": self.stemming,
-                        "stopwords": self.stopwords,
-                        "min_token_length": self.min_token_length,
-                    },
-                },
-                f,
-            )
+        payload = {
+            "bm25": self._bm25,
+            "chunk_ids": self._chunk_ids,
+            "tokenized_corpus": self._tokenized_corpus,
+            "params": {
+                "k1": self.k1,
+                "b": self.b,
+                "stemming": self.stemming,
+                "stopwords": self.stopwords,
+                "min_token_length": self.min_token_length,
+            },
+        }
+
+        def _write(tmp: Path) -> None:
+            with open(tmp, "wb") as f:
+                pickle.dump(payload, f)
+
+        atomic_write(path / "bm25.pkl", _write)
 
     def load(self, path: Path) -> bool:
         path = Path(path)

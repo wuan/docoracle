@@ -1,12 +1,19 @@
 """On-disk round-trip tests for HybridSearcher."""
 
+import json
 import tempfile
 import uuid
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from docoracle.core.hybrid_searcher import HybridSearcher
+from docoracle.core.atomic_io import atomic_write
+from docoracle.core.hybrid_searcher import (
+    STORE_VERSION_FILENAME,
+    HybridSearcher,
+    read_store_version,
+)
 from docoracle.core.models import Chunk
 
 
@@ -154,3 +161,147 @@ def test_load_returns_false_on_garbage_chunks_pickle(capsys):
         assert hs.chunks == []
         captured = capsys.readouterr()
         assert "incompatible" in captured.err.lower()
+
+
+def _temp_files(directory: Path) -> list[Path]:
+    return [path for path in directory.iterdir() if path.name.endswith(".tmp")]
+
+
+def test_atomic_write_failure_preserves_target_and_cleans_temp(tmp_path: Path):
+    target = tmp_path / "target.bin"
+    target.write_bytes(b"old")
+
+    def fail(tmp: Path) -> None:
+        tmp.write_bytes(b"partial")
+        raise RuntimeError("write failed")
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        atomic_write(target, fail)
+
+    assert target.read_bytes() == b"old"
+    assert [path.name for path in tmp_path.iterdir()] == ["target.bin"]
+
+
+def test_atomic_write_replaces_target_without_leftover_temp(tmp_path: Path):
+    target = tmp_path / "target.bin"
+    target.write_bytes(b"old")
+
+    atomic_write(target, lambda tmp: tmp.write_bytes(b"new"))
+
+    assert target.read_bytes() == b"new"
+    assert [path.name for path in tmp_path.iterdir()] == ["target.bin"]
+
+
+def test_save_writes_marker_with_fresh_generation_and_no_temp_files(tmp_path: Path):
+    chunks, embeddings, _ = _make_corpus()
+    hs = HybridSearcher()
+    hs.add_chunks(chunks, embeddings)
+
+    hs.save(str(tmp_path))
+
+    marker = tmp_path / STORE_VERSION_FILENAME
+    assert marker.exists()
+    first_generation = read_store_version(tmp_path)
+    assert first_generation
+    for name in ("chunks.pkl", "index.faiss", "_id_map.pkl", "bm25.pkl"):
+        assert (tmp_path / name).exists()
+    assert _temp_files(tmp_path) == []
+
+    hs.save(str(tmp_path))
+    second_generation = read_store_version(tmp_path)
+    assert second_generation
+    assert second_generation != first_generation
+    assert _temp_files(tmp_path) == []
+
+
+def test_save_failure_before_marker_leaves_marker_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    chunks, embeddings, _ = _make_corpus()
+    hs = HybridSearcher()
+    hs.add_chunks(chunks, embeddings)
+    hs.save(str(tmp_path))
+    marker_before = (tmp_path / STORE_VERSION_FILENAME).read_bytes()
+
+    def fail_save(_path: Path) -> None:
+        raise RuntimeError("bm25 save failed")
+
+    monkeypatch.setattr(hs.bm25, "save", fail_save)
+    hs.chunks = hs.chunks[:1]
+
+    with pytest.raises(RuntimeError, match="bm25 save failed"):
+        hs.save(str(tmp_path))
+
+    assert (tmp_path / STORE_VERSION_FILENAME).read_bytes() == marker_before
+    assert _temp_files(tmp_path) == []
+
+
+def test_failed_first_save_leaves_no_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    chunks, embeddings, _ = _make_corpus()
+    hs = HybridSearcher()
+    hs.add_chunks(chunks, embeddings)
+
+    def fail_save(_path: Path) -> None:
+        raise RuntimeError("semantic save failed")
+
+    monkeypatch.setattr(hs.semantic, "save", fail_save)
+
+    with pytest.raises(RuntimeError, match="semantic save failed"):
+        hs.save(str(tmp_path))
+
+    assert not (tmp_path / STORE_VERSION_FILENAME).exists()
+    assert _temp_files(tmp_path) == []
+
+
+def test_legacy_store_without_marker_loads_and_next_save_publishes_marker(tmp_path: Path):
+    chunks, embeddings, _ = _make_corpus()
+    hs = HybridSearcher()
+    hs.add_chunks(chunks, embeddings)
+    hs.save(str(tmp_path))
+    (tmp_path / STORE_VERSION_FILENAME).unlink()
+    assert read_store_version(tmp_path) is None
+
+    legacy = HybridSearcher()
+    assert legacy.load(str(tmp_path)) is True
+    assert len(legacy.chunks) == len(chunks)
+
+    legacy.save(str(tmp_path))
+    assert read_store_version(tmp_path) is not None
+
+
+def test_reload_of_newly_published_store_observes_new_generation(tmp_path: Path):
+    chunks, embeddings, _ = _make_corpus()
+    publisher = HybridSearcher()
+    publisher.add_chunks(chunks, embeddings)
+    publisher.save(str(tmp_path))
+    first_generation = read_store_version(tmp_path)
+
+    loader = HybridSearcher()
+    assert loader.load(str(tmp_path)) is True
+    assert len(loader.chunks) == len(chunks)
+
+    new_chunk = Chunk(
+        text="fresh NEWTOKEN content",
+        chunk_id="new-1",
+        module="m",
+        component="c",
+        version="v",
+        page_id="p",
+    )
+    publisher = HybridSearcher()
+    publisher.add_chunks([new_chunk], [[1.0] * 16])
+    publisher.save(str(tmp_path))
+
+    second_generation = read_store_version(tmp_path)
+    assert second_generation != first_generation
+    reloaded = HybridSearcher()
+    assert reloaded.load(str(tmp_path)) is True
+    assert [chunk.chunk_id for chunk in reloaded.chunks] == ["new-1"]
+    assert reloaded.search(query="NEWTOKEN", mode="bm25", k=5)
+
+
+def test_read_store_version_rejects_corrupt_marker(tmp_path: Path):
+    (tmp_path / STORE_VERSION_FILENAME).write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(json.JSONDecodeError):
+        read_store_version(tmp_path)

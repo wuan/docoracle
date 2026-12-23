@@ -27,6 +27,7 @@ Answer questions about your Antora/AsciiDoc documentation using LLM APIs.
 - **Structured outputs**: Type-safe LLM responses with Pydantic validation
 - **Per-request usage accounting**: Token counts and best-effort USD cost for ask, search, and ingest requests, surfaced in API responses, CLI output, and the web UI
 - **Local request log**: Every HTTP and CLI request is recorded in SQLite (`./data/requests.db` by default) with usage, timing, and request metadata (no generated answers or chunk text)
+- **Automatic store reload**: A running server detects store updates written by an external ingest and reloads without a restart (store data only; config and open browser tabs are not refreshed)
 
 ## Quick Start
 
@@ -200,6 +201,23 @@ model/provider pricing is unknown and `0.0` when a request made no model calls.
 Every HTTP request (`/ask`, `/search`, `/ingest`) is also written to the SQLite
 request log with `source="http"`.
 
+### Automatic store reload
+
+A running server checks the store's `store_version.json` marker at the start of
+each `/ask`, `/search`, `/info`, and `/ingest` request. When another process
+(such as `docoracle ingest` in `update.sh`) publishes a new generation, the
+next request loads the new search state in a worker thread and rebuilds the
+configured answer backend before swapping the in-memory snapshot. In-flight
+requests finish on the snapshot they started with; later requests use the new
+one. A successful `POST /ingest` updates the server's recorded marker directly
+because its in-memory state is already current.
+
+If reading the marker or loading the changed store fails, the error is logged,
+the previous snapshot keeps serving, and a later request retries the reload.
+Scope: only vector-store data is reloaded. Configuration (`config.yaml`,
+secrets, prompt settings, MCP definitions) and already-open browser tabs (the
+module dropdown and chunk count) are not refreshed.
+
 ### Web UI
 
 Open `http://localhost:8000/ui` in your browser to access the web interface.
@@ -357,7 +375,7 @@ docoracle/
 ├── data/
 │   ├── raw/                   # Original files (optional)
 │   ├── processed/             # Processed files (optional)
-│   └── vectorstore/           # chunks.pkl + index.faiss + bm25.pkl
+│   └── vectorstore/           # on-disk vector store (see On-disk layout)
 ├── config.yaml                # Configuration
 └── pyproject.toml
 ```
@@ -527,10 +545,13 @@ concepts, and the [browser session workflow](docs/concepts.md) — see
 [`docs/concepts.md`](docs/concepts.md).
 
 1. **Ingestion**: Documents are loaded, parsed for Antora metadata, split into chunks, and embedded
-2. **Storage**: Three files under `./data/vectorstore/`:
+2. **Storage**: The store under `./data/vectorstore/`:
    - `chunks.pkl` — canonical chunk list (source of truth)
    - `index.faiss` — FAISS embedding vectors for semantic search
+   - `_id_map.pkl` — FAISS position to chunk ID sidecar
    - `bm25.pkl` — tokenized corpus for lexical search (German stemming applied)
+   - `embedding_cache.pkl` — cached chunk embeddings (keyed by model + text hash)
+   - `store_version.json` — generation ID marking the last completed publication
 3. **Query**: The question runs through one or both indices:
    - **Semantic**: embedding is compared via L2 nearest neighbor
    - **BM25**: the question is tokenized with the same German pipeline and scored
@@ -543,10 +564,20 @@ concepts, and the [browser session workflow](docs/concepts.md) — see
 
 ```
 ./data/vectorstore/
-  ├── chunks.pkl     # canonical chunk list
-  ├── index.faiss    # FAISS vectors (semantic index)
-  └── bm25.pkl       # tokenized corpus + BM25 params
+  ├── chunks.pkl          # canonical chunk list
+  ├── index.faiss         # FAISS vectors (semantic index)
+  ├── _id_map.pkl         # FAISS position -> chunk ID sidecar
+  ├── bm25.pkl            # tokenized corpus + BM25 params
+  ├── embedding_cache.pkl # cached chunk embeddings (model + text hash)
+  └── store_version.json  # generation ID of the last completed publication
 ```
+
+The data files are written atomically: each is staged in a temporary file in
+the same directory and swapped in with `os.replace`. `HybridSearcher.save()`
+writes `store_version.json` with a fresh random generation ID as the very last
+step, only after every data file is in place. A failed save removes its temp
+files and leaves the marker unchanged (or absent), so readers never observe a
+half-written store. Legacy stores without a marker still load normally.
 
 > **Breaking change**: prior versions stored only `metadata.pkl` + `index.faiss`. After upgrading, run `docoracle ingest --force` to populate the new layout.
 

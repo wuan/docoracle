@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -19,7 +20,7 @@ from docoracle.backends.factory import create_answer_backend
 from docoracle.backends.mcp import MCPToolsetManager, build_mcp_toolsets
 from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.config import Config, get_config
-from docoracle.core.hybrid_searcher import VALID_MODES, HybridSearcher
+from docoracle.core.hybrid_searcher import VALID_MODES, HybridSearcher, read_store_version
 from docoracle.core.ingestion import IngestionError, NoDocumentsError
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
@@ -37,12 +38,23 @@ logger = logging.getLogger("server.main")
 
 DEFAULT_CONFIG_PATH = "config.yaml"
 
+
+@dataclass(frozen=True)
+class ServerState:
+    """Immutable request-facing snapshot of the loaded store and backend."""
+
+    searcher: HybridSearcher
+    backend: AnswerBackend
+    marker_id: str | None
+
+
 # Initialize components (lazy loading)
-_searcher: HybridSearcher | None = None
-_backend: AnswerBackend | None = None
+_state: ServerState | None = None
 _llm_client: StructuredLLMClient | None = None
 _config: Config | None = None
 _mcp_manager: MCPToolsetManager | None = None
+_reload_lock: asyncio.Lock | None = None
+_reload_lock_loop: asyncio.AbstractEventLoop | None = None
 
 
 def _get_config(config_path: str = DEFAULT_CONFIG_PATH) -> Config:
@@ -76,30 +88,132 @@ async def lifespan(app: FastAPI):
             _mcp_manager = None
 
 
+def _new_backend(searcher: HybridSearcher, config_path: str) -> AnswerBackend:
+    """Build an answer backend bound to ``searcher``, reusing the LLM client."""
+    global _llm_client
+    config = _get_config(config_path)
+    if _llm_client is None:
+        _llm_client = StructuredLLMClient(config_path)
+    return create_answer_backend(searcher, _llm_client, config, toolsets=_current_mcp_toolsets())
+
+
+def _load_initial_state(config_path: str) -> ServerState:
+    config = _get_config(config_path)
+    searcher = HybridSearcher()
+    searcher.load(config.vector_store.path)
+    backend = _new_backend(searcher, config_path)
+    try:
+        marker_id = read_store_version(config.vector_store.path)
+    except Exception:
+        logger.exception(
+            "Failed to read store version marker at %s; starting without marker",
+            config.vector_store.path,
+        )
+        marker_id = None
+    return ServerState(searcher=searcher, backend=backend, marker_id=marker_id)
+
+
+def _load_searcher_for_reload(store_path: str) -> HybridSearcher:
+    searcher = HybridSearcher()
+    if not searcher.load(store_path):
+        raise RuntimeError(f"Failed to load store at {store_path}")
+    return searcher
+
+
+def _lock_for_current_loop() -> asyncio.Lock:
+    """Return a reload lock usable on the currently running event loop."""
+    global _reload_lock, _reload_lock_loop
+    loop = asyncio.get_running_loop()
+    if _reload_lock is None or _reload_lock_loop is not loop:
+        _reload_lock = asyncio.Lock()
+        _reload_lock_loop = loop
+    return _reload_lock
+
+
+def _get_or_initialize_state(config_path: str = DEFAULT_CONFIG_PATH) -> ServerState:
+    global _state
+    if _state is None:
+        _state = _load_initial_state(config_path)
+    return _state
+
+
 def get_searcher(config_path: str = DEFAULT_CONFIG_PATH) -> HybridSearcher:
-    """Get or initialize the hybrid searcher and its answer backend."""
-    global _searcher, _backend, _llm_client
-
-    if _searcher is None:
-        config = _get_config(config_path)
-        _searcher = HybridSearcher()
-        _searcher.load(config.vector_store.path)
-
-        if _llm_client is None:
-            _llm_client = StructuredLLMClient(config_path)
-
-        if _backend is None:
-            _backend = create_answer_backend(
-                _searcher, _llm_client, config, toolsets=_current_mcp_toolsets()
-            )
-
-    return _searcher
+    """Return the searcher from the current server snapshot."""
+    return _get_or_initialize_state(config_path).searcher
 
 
 def get_backend(config_path: str = DEFAULT_CONFIG_PATH) -> AnswerBackend:
-    """Get or initialize the configured answer backend."""
-    get_searcher(config_path)
-    return _backend  # type: ignore[return-value]
+    """Return the answer backend from the current server snapshot."""
+    return _get_or_initialize_state(config_path).backend
+
+
+async def _get_state(config_path: str = DEFAULT_CONFIG_PATH) -> ServerState:
+    """Return the current snapshot, reloading if the on-disk store changed."""
+    global _state
+
+    config = _get_config(config_path)
+    store_path = config.vector_store.path
+
+    if _state is None:
+        async with _lock_for_current_loop():
+            if _state is None:
+                _state = await asyncio.to_thread(_load_initial_state, config_path)
+    assert _state is not None
+    state = _state
+
+    try:
+        marker_id = read_store_version(store_path)
+    except Exception:
+        logger.exception(
+            "Failed to read store version marker at %s; keeping current snapshot", store_path
+        )
+        return state
+
+    if marker_id == state.marker_id:
+        return state
+    if marker_id is None:
+        logger.error("Store version marker at %s disappeared; keeping current snapshot", store_path)
+        return state
+
+    async with _lock_for_current_loop():
+        current = _state or state
+        try:
+            latest_marker_id = read_store_version(store_path)
+        except Exception:
+            logger.exception(
+                "Failed to read store version marker at %s; keeping current snapshot", store_path
+            )
+            return current
+        if latest_marker_id == current.marker_id:
+            return current
+        if latest_marker_id is None:
+            logger.error(
+                "Store version marker at %s disappeared; keeping current snapshot", store_path
+            )
+            return current
+        try:
+            searcher = await asyncio.to_thread(_load_searcher_for_reload, store_path)
+            backend = _new_backend(searcher, config_path)
+        except Exception:
+            logger.exception("Failed to reload store at %s; keeping previous snapshot", store_path)
+            return current
+        updated = ServerState(searcher=searcher, backend=backend, marker_id=latest_marker_id)
+        _state = updated
+        logger.info("Reloaded store at %s (generation %s)", store_path, latest_marker_id)
+        return updated
+
+
+async def _update_state_marker(searcher: HybridSearcher, marker_id: str | None) -> None:
+    """Record the marker written by an in-process HTTP ingest."""
+    global _state
+    async with _lock_for_current_loop():
+        current = _state
+        if current is not None and current.searcher is searcher:
+            _state = ServerState(
+                searcher=current.searcher,
+                backend=current.backend,
+                marker_id=marker_id,
+            )
 
 
 # Models
@@ -344,7 +458,8 @@ async def health_check():
 async def get_info() -> dict[str, Any]:
     """Get store information."""
     config = _get_config()
-    searcher = get_searcher()
+    state = await _get_state()
+    searcher = state.searcher
 
     modules: dict[str, int] = {}
     components: dict[str, int] = {}
@@ -385,7 +500,8 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     overlap: int = request.overlap or config.embedding.chunk_overlap
     store_path = Path(config.vector_store.path)
 
-    searcher = get_searcher()
+    state = await _get_state()
+    searcher = state.searcher
     loader = AntoraLoader(request.antora_root)
     llm_client: StructuredLLMClient | None = None
     collector = UsageCollector()
@@ -458,6 +574,12 @@ async def ingest(request: IngestRequest) -> IngestResponse:
         raise
 
     duration_ms = (time.perf_counter() - start) * 1000
+    try:
+        marker_id = read_store_version(store_path)
+    except Exception:
+        logger.exception("Failed to read store version marker after ingest at %s", store_path)
+    else:
+        await _update_state_marker(searcher, marker_id)
     details.update(
         {
             "added": result.added,
@@ -503,7 +625,8 @@ async def ask(request: AskRequest):
     if retrieval is not None and retrieval not in VALID_MODES:
         raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
     config = _get_config()
-    backend = get_backend()
+    state = await _get_state()
+    backend = state.backend
     collector = UsageCollector()
     details: dict[str, Any] = {
         "module": request.module,
@@ -600,7 +723,8 @@ async def search(request: SearchRequest):
     if retrieval is not None and retrieval not in VALID_MODES:
         raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
     config = _get_config()
-    backend = get_backend()
+    state = await _get_state()
+    backend = state.backend
     collector = UsageCollector()
     details: dict[str, Any] = {
         "k": request.k,

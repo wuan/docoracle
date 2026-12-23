@@ -46,14 +46,23 @@ that both retrievers agree on without needing score normalization.
 
 ### On-disk state
 
-Four files under `./data/vectorstore/` are the source of truth:
+Six files under `./data/vectorstore/` make up the store:
 
 ```
 chunks.pkl            # canonical chunk list
 index.faiss           # semantic vectors
+_id_map.pkl           # FAISS position -> chunk ID sidecar
 bm25.pkl              # tokenized corpus + BM25 parameters
 embedding_cache.pkl   # cached chunk embeddings (keyed by model + text hash)
+store_version.json    # generation ID of the last completed publication
 ```
+
+Data files are replaced atomically via a temporary file in the same directory
+and `os.replace`. `HybridSearcher.save()` writes `store_version.json` with a
+fresh random generation ID as the final step, after all data files are in
+place. A failed save cleans up its temp files and never advances the marker, so
+a concurrent reader never loads a partially written store. Legacy stores
+without a marker still load normally; their next ingest publishes one.
 
 Chunk IDs are deterministic digests of each chunk's source location (component,
 version, module, page, section, and chunk index), so re-ingesting can match
@@ -76,6 +85,24 @@ synchronize existing stores directly; there is no append confirmation or
 
 Re-ingesting after a format change is required; there is no automatic migration
 from the legacy `metadata.pkl` layout.
+
+### Live server reload
+
+A running HTTP server keeps one immutable snapshot of the loaded searcher and
+its answer backend. At the start of each `/ask`, `/search`, `/info`, and
+`/ingest` request it reads `store_version.json`; if the generation ID differs
+from the loaded one, the new store is loaded in a worker thread and the answer
+backend is rebuilt against the new searcher before the snapshot is swapped
+atomically. Requests already in flight finish on their original snapshot and
+later requests use the new one. Checking an unchanged marker reuses the
+existing state without reloading.
+
+A failed marker read or store load is logged while the previous snapshot keeps
+serving; the next request retries. A successful HTTP `/ingest` records the
+marker it just wrote so the next request does not redundantly reload. Reload
+scope is vector-store data only: `config.yaml`, secrets, prompt settings, MCP
+server definitions, and already-open browser tabs (module dropdown and chunk
+count) are not refreshed.
 
 ## Answer generation
 

@@ -7,21 +7,27 @@ delegates searching to two ``SearchIndex`` implementations: a FAISS-backed
 Rank Fusion (RRF) so the two paths don't need score normalization.
 
 On disk the hybrid searcher owns ``chunks.pkl`` and orchestrates load/save
-of the store files (``chunks.pkl``, ``index.faiss``, ``bm25.pkl``) under a
-single store directory. The embedding cache sidecar (``embedding_cache.pkl``)
-is loaded alongside them but persisted independently by its owner.
+of the store files (``chunks.pkl``, ``index.faiss``, ``_id_map.pkl``,
+``bm25.pkl``) under a single store directory. Files are replaced atomically
+and a ``store_version.json`` marker with a fresh generation ID is written
+last, so readers only see a complete published snapshot. The embedding cache
+sidecar (``embedding_cache.pkl``) is loaded alongside them but persisted
+independently by its owner.
 """
 
 from __future__ import annotations
 
 import importlib
+import json
 import pickle
 import sys
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
+from .atomic_io import atomic_write
 from .bm25_index import BM25Index
 from .embedding_cache import EmbeddingCache
 from .models import Chunk
@@ -29,6 +35,28 @@ from .search_index import ScoredChunk
 from .semantic_index import SemanticIndex
 
 VALID_MODES = ("hybrid", "semantic", "bm25")
+STORE_VERSION_FILENAME = "store_version.json"
+
+
+def read_store_version(store_dir: str | Path) -> str | None:
+    """Return the published store generation ID, or ``None`` for legacy stores.
+
+    Raises when the marker exists but cannot be read or parsed, so callers can
+    distinguish a failed freshness check from a legacy marker-less store.
+    """
+    marker = Path(store_dir) / STORE_VERSION_FILENAME
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    data: Any = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid store version marker at {marker}")
+    generation_id: object = cast(dict[str, Any], data).get("generation_id")
+    if not isinstance(generation_id, str) or not generation_id:
+        raise ValueError(f"Invalid store version marker at {marker}: missing generation_id")
+    return generation_id
+
 
 _LEGACY_MODULE_ALIASES = {
     "src": "docoracle",
@@ -266,11 +294,19 @@ class HybridSearcher:
     # ------------------------------------------------------------------
 
     def save(self, store_dir: str) -> None:
-        """Persist chunks, semantic index, and BM25 index under ``store_dir``."""
+        """Persist chunks, semantic index, and BM25 index under ``store_dir``.
+
+        Every data file is replaced atomically; the version marker is written
+        last so a reader never observes a partially published snapshot.
+        """
         store_path = Path(store_dir)
         store_path.mkdir(parents=True, exist_ok=True)
-        with open(store_path / "chunks.pkl", "wb") as f:
-            pickle.dump(self.chunks, f)
+
+        def _write_chunks(tmp: Path) -> None:
+            with open(tmp, "wb") as f:
+                pickle.dump(self.chunks, f)
+
+        atomic_write(store_path / "chunks.pkl", _write_chunks)
         if self.semantic.index is not None:
             self.semantic.save(store_path)
         else:
@@ -284,6 +320,13 @@ class HybridSearcher:
             stale_bm25 = store_path / "bm25.pkl"
             if stale_bm25.exists():
                 stale_bm25.unlink()
+
+        generation_id = uuid.uuid4().hex
+
+        def _write_version(tmp: Path) -> None:
+            tmp.write_text(json.dumps({"generation_id": generation_id}), encoding="utf-8")
+
+        atomic_write(store_path / STORE_VERSION_FILENAME, _write_version)
 
     def load(self, store_dir: str) -> bool:
         """Restore from ``store_dir``. Returns True if everything loaded.

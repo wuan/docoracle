@@ -19,6 +19,7 @@ from typing import Any
 import faiss  # type: ignore[import-untyped]
 import numpy as np  # type: ignore[import-untyped]
 
+from .atomic_io import atomic_write
 from .models import Chunk
 from .search_index import ScoredChunk, matches_filters
 
@@ -157,9 +158,16 @@ class SemanticIndex:
         path.mkdir(parents=True, exist_ok=True)
         if self.index is None:
             raise ValueError("No index to save. Call add() first.")
-        faiss.write_index(self.index, str(path / "index.faiss"))  # type: ignore[arg-type]
-        with open(path / "_id_map.pkl", "wb") as f:
-            pickle.dump({"chunk_ids": self._chunk_ids, "nlist": self._nlist}, f)
+
+        def _write_index(tmp: Path) -> None:
+            faiss.write_index(self.index, str(tmp))  # type: ignore[arg-type]
+
+        def _write_id_map(tmp: Path) -> None:
+            with open(tmp, "wb") as f:
+                pickle.dump({"chunk_ids": self._chunk_ids, "nlist": self._nlist}, f)
+
+        atomic_write(path / "index.faiss", _write_index)
+        atomic_write(path / "_id_map.pkl", _write_id_map)
 
     def load(self, path: Path) -> bool:
         path = Path(path)

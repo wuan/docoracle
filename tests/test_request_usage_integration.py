@@ -131,8 +131,11 @@ def test_server_and_cli_usage_agrees_with_shared_sqlite_log(
     searcher = HybridSearcher()
     backend = QAEngine(searcher, IntegratedLLM(), config=config)
     monkeypatch.setattr(server_main, "_config", config)
-    monkeypatch.setattr(server_main, "_searcher", searcher)
-    monkeypatch.setattr(server_main, "_backend", backend)
+    monkeypatch.setattr(
+        server_main,
+        "_state",
+        server_main.ServerState(searcher=searcher, backend=backend, marker_id=None),
+    )
     monkeypatch.setattr(server_main, "_llm_client", IntegratedLLM())
     monkeypatch.setattr(server_main, "StructuredLLMClient", IntegratedLLM)
     monkeypatch.setattr(cli_module, "StructuredLLMClient", IntegratedLLM)
