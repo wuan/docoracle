@@ -100,9 +100,10 @@ boundary.
 ### Source citations
 
 The model cites sources using compact labels such as
-`IT > Medien #fotografie`, built from the component display title (falling back
-to the identifier), the module (omitted for `ROOT` or a duplicate of the
-component label), and the section ID when present. The engine's
+`IT > Medien > Technik im Wohnzimmer #technik-wohnzimmer`, built from the
+component display title (falling back to the identifier), the module (omitted
+for `ROOT` or a duplicate of the component label), the document title when
+present, and the section ID when present. The engine's
 `[Source N: ...]` markers and the agent retrieval tool both use this label
 instead of the internal `module:pages:page#section` link. The detailed result
 adds a `citation_details` list aligned with `citations`, resolving each returned

@@ -11,15 +11,16 @@ from Antora metadata and resolving model-returned citations to published page UR
 
 The system SHALL provide each chunk with a compact citation label built from the
 component title (falling back to the component identifier), the module (omitting
-`ROOT`), and, when present, the section anchor ` #<section_id>`, joined with
-` > `. The module is omitted when it duplicates the component label.
+`ROOT`), the document title when present, and, when present, the section anchor
+` #<section_id>`, joined with ` > `. The module is omitted when it duplicates
+the component label, and consecutive duplicates are collapsed.
 
-#### Scenario: Component title module and section
-- **WHEN** a chunk has component title `IT`, module `Medien`, and section ID `fotografie`
-- **THEN** its citation label is `IT > Medien #fotografie`
+#### Scenario: Component title module document and section
+- **WHEN** a chunk has component title `IT`, module `Medien`, document title `Technik im Wohnzimmer`, and section ID `technik-wohnzimmer`
+- **THEN** its citation label is `IT > Medien > Technik im Wohnzimmer #technik-wohnzimmer`
 
-#### Scenario: Chunk without a section
-- **WHEN** a chunk has component title `IT`, module `Medien`, and no section ID
+#### Scenario: Chunk without a document title or section
+- **WHEN** a chunk has component title `IT`, module `Medien`, no document title, and no section ID
 - **THEN** its citation label is `IT > Medien`
 
 #### Scenario: ROOT module is omitted

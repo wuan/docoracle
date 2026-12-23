@@ -562,9 +562,11 @@ Each chunk stores metadata that allows linking back to the original documentatio
 
 Chunks expose a compact, human-readable citation label built from the component
 display title (falling back to the component identifier), the module when it is
-not `ROOT` or a duplicate of the component label, and the section anchor when
-present. For example, a chunk in component `IT`, module `Medien`, section
-`fotografie` has the label `IT > Medien #fotografie`.
+not `ROOT` or a duplicate of the component label, the document title when
+present, and the section anchor when present. For example, a chunk in component
+`IT`, module `Medien`, document `Technik im Wohnzimmer`, section
+`technik-wohnzimmer` has the label
+`IT > Medien > Technik im Wohnzimmer #technik-wohnzimmer`.
 
 This label is the citation vocabulary given to the model: both the engine's
 `[Source N: ...]` context markers and the agent retrieval tool return the

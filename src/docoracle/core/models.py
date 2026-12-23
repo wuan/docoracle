@@ -77,11 +77,12 @@ class Chunk(BaseModel):
 
     @property
     def citation_label(self) -> str:
-        """Compact human-readable citation label (e.g. ``IT > Medien #fotografie``).
+        """Compact human-readable citation label (e.g. ``IT > Medien > Guide #fotografie``).
 
         Follows the breadcrumb conventions for the component label (title with
-        identifier fallback) and omits ``ROOT`` or a module that duplicates the
-        component label, then appends the section anchor when present.
+        identifier fallback), omits ``ROOT`` or a module that duplicates the
+        component label, includes the document title when present, then appends
+        the section anchor. Consecutive duplicates are collapsed.
         """
         label = self.metadata.get("component_title") or self.component
         parts: list[str] = []
@@ -89,7 +90,15 @@ class Chunk(BaseModel):
             parts.append(label)
         if self.module and self.module not in ("ROOT", label):
             parts.append(self.module)
-        citation = " > ".join(parts)
+        document_title = self.metadata.get("document_title")
+        if document_title:
+            parts.append(document_title)
+
+        deduped: list[str] = []
+        for p in parts:
+            if not deduped or deduped[-1] != p:
+                deduped.append(p)
+        citation = " > ".join(deduped)
         if self.section_id:
             citation = f"{citation} #{self.section_id}" if citation else f"#{self.section_id}"
         return citation

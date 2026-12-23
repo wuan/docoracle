@@ -216,6 +216,16 @@ def test_site_url_strips_trailing_slash_from_base():
     assert url == "https://docs.example.com/docs/latest/Guide.html"
 
 
+def test_citation_label_with_component_title_module_document_and_section():
+    chunk = _chunk(
+        component="it",
+        module="Medien",
+        section_id="technik-wohnzimmer",
+        metadata={"component_title": "IT", "document_title": "Technik im Wohnzimmer"},
+    )
+    assert chunk.citation_label == "IT > Medien > Technik im Wohnzimmer #technik-wohnzimmer"
+
+
 def test_citation_label_with_component_title_module_and_section():
     chunk = _chunk(
         component="it",
@@ -231,6 +241,15 @@ def test_citation_label_without_section():
         component="it",
         module="Medien",
         metadata={"component_title": "IT"},
+    )
+    assert chunk.citation_label == "IT > Medien"
+
+
+def test_citation_label_collapses_duplicate_document_title():
+    chunk = _chunk(
+        component="it",
+        module="Medien",
+        metadata={"component_title": "IT", "document_title": "Medien"},
     )
     assert chunk.citation_label == "IT > Medien"
 
