@@ -22,7 +22,7 @@ Answer questions about your Antora/AsciiDoc documentation using LLM APIs.
 - **Hybrid retrieval**: Semantic similarity fused with BM25 lexical search via Reciprocal Rank Fusion (RRF) by default; semantic-only and BM25-only modes are also available
 - **German-aware BM25**: Snowball German stemmer and stopword filtering tuned for the German documentation corpus
 - **Retrieval provenance**: Every retrieved chunk records which retriever(s) found it
-- **Source linking**: Answers include links to the original documentation (module:pages:page#section)
+- **Source linking**: Citations use compact human-readable labels (e.g. `IT > Medien #fotografie`), and the web UI renders resolved citations as clickable links to the published Antora page when `antora_site.url` is configured
 - **Filtering**: Search within specific modules, components, or versions
 - **Structured outputs**: Type-safe LLM responses with Pydantic validation
 - **Per-request usage accounting**: Token counts and best-effort USD cost for ask, search, and ingest requests, surfaced in API responses, CLI output, and the web UI
@@ -207,7 +207,7 @@ Open `http://localhost:8000/ui` in your browser to access the web interface.
 Features:
 - Ask questions in natural language
 - Filter by module
-- View retrieved sources with links
+- View retrieved sources with links and clickable citations to the published site
 - See token usage and cost in each answer's result metadata (unknown pricing is shown as `unknown`)
 - Question history with local storage
 - Responsive design
@@ -221,7 +221,7 @@ The web UI provides:
 - Ask and Clear buttons
 - Loading spinner during processing
 - Answer display with formatted text
-- Source references with module name and link to original documentation
+- Source references with clickable citations to the original documentation
 - Recent question history
 
 ## Commands
@@ -517,7 +517,7 @@ answer.
 The default `AnswerResponse` model includes:
 - `answer`: The generated answer text
 - `confidence`: Optional confidence score (0.0-1.0)
-- `citations`: List of source citations
+- `citations`: List of source citations using compact labels (e.g. `IT > Medien #fotografie`)
 - `reasoning`: Optional chain-of-thought
 
 ## How It Works
@@ -537,7 +537,7 @@ concepts, and the [browser session workflow](docs/concepts.md) — see
    - **Hybrid** (default): both paths run, fused via Reciprocal Rank Fusion
 4. **Provenance**: Each retrieved chunk records which retriever(s) found it (e.g. `{semantic: 1, bm25: 4}`) — surfaced in CLI `--show-context` output and the API `chunk_details` field
 5. **Answer**: Top-k chunks (after fusion) form the LLM context; provenance is excluded from the prompt
-6. **Citation**: Answers include links to the source documentation (module:pages:page#section)
+6. **Citation**: Answers cite sources with compact labels such as `IT > Medien #fotografie`; resolved citations link to the published Antora page when `antora_site.url` is configured
 
 ### On-disk layout
 
@@ -560,7 +560,26 @@ Each chunk stores metadata that allows linking back to the original documentatio
 - `page_id`: Antora page ID (e.g., `module:pages:installation`)
 - `section_id`: AsciiDoc section ID
 
-Links are formatted as `module:pages:page#section` which can be used to navigate to the source in your Antora site.
+Chunks expose a compact, human-readable citation label built from the component
+display title (falling back to the component identifier), the module when it is
+not `ROOT` or a duplicate of the component label, and the section anchor when
+present. For example, a chunk in component `IT`, module `Medien`, section
+`fotografie` has the label `IT > Medien #fotografie`.
+
+This label is the citation vocabulary given to the model: both the engine's
+`[Source N: ...]` context markers and the agent retrieval tool return the
+compact label instead of the internal `module:pages:page#section` link. The
+internal link is still available as `link` for compatibility, and returned
+citations are resolved against both the compact label and the legacy internal
+link.
+
+In detail, `POST /ask` and `chunk_details` expose the resolved result as an
+additive `citation_details` list aligned with `citations` (each entry has
+`citation`, `label`, `link`, and `url`, with `label`/`link`/`url` null when
+unresolved). In the web UI, resolved citations render as clickable chips showing
+the compact label when a published URL can be derived via `antora_site.url`;
+without a configured site URL they render as plain label text, and unresolved
+citations stay plain text.
 
 ## Development
 

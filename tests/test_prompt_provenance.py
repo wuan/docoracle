@@ -83,6 +83,34 @@ def test_prompt_does_not_include_provenance_or_score():
     assert "delta echo foxtrot" in ctx
 
 
+def test_engine_source_marker_uses_citation_label():
+    chunks = [
+        Chunk(
+            text="alpha bravo",
+            chunk_id=str(uuid.uuid4()),
+            module="Medien",
+            component="it",
+            version="v",
+            page_id="Medien:pages:index",
+            section_id="fotografie",
+            metadata={"component_title": "IT"},
+        ),
+    ]
+    from docoracle.core.bm25_index import BM25Index
+    from docoracle.core.semantic_index import SemanticIndex
+
+    hs = HybridSearcher(semantic=SemanticIndex(), bm25=BM25Index())
+    hs.add_chunks(chunks)
+    fake = _FakeLLMClient()
+    engine = QAEngine(hs, fake, config_path="/nonexistent.yaml")
+
+    engine.ask("alpha", k=1, retrieval="bm25")
+    ctx = fake.last_context
+    assert ctx is not None
+    assert "[Source 1: IT > Medien #fotografie]" in ctx
+    assert "Medien:pages:index" not in ctx
+
+
 def test_provenance_present_in_chunk_details():
     chunks = [
         Chunk(

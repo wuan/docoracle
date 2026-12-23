@@ -75,6 +75,25 @@ class Chunk(BaseModel):
                 deduped.append(p)
         return " > ".join(deduped) or None
 
+    @property
+    def citation_label(self) -> str:
+        """Compact human-readable citation label (e.g. ``IT > Medien #fotografie``).
+
+        Follows the breadcrumb conventions for the component label (title with
+        identifier fallback) and omits ``ROOT`` or a module that duplicates the
+        component label, then appends the section anchor when present.
+        """
+        label = self.metadata.get("component_title") or self.component
+        parts: list[str] = []
+        if label:
+            parts.append(label)
+        if self.module and self.module not in ("ROOT", label):
+            parts.append(self.module)
+        citation = " > ".join(parts)
+        if self.section_id:
+            citation = f"{citation} #{self.section_id}" if citation else f"#{self.section_id}"
+        return citation
+
     def site_url(self, base_url: str | None) -> str | None:
         """Build the Antora-style URL for this chunk's page on the published site.
 

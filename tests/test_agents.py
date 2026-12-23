@@ -143,9 +143,33 @@ class TestRetrievalTool:
 
         assert isinstance(result, list)
         assert result[0]["text"] == "Mock chunk"
-        assert result[0]["link"] == "test:pages:index"
+        assert result[0]["link"] == "test-component > test-module"
+        assert "test:pages:index" not in result[0]["link"]
         assert result[0]["section_title"] == "Mock section"
         assert mock_searcher.calls[0]["k"] == 3
+
+    def test_search_payload_uses_compact_citation_label(
+        self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient
+    ) -> None:
+        chunk = Chunk(
+            text="Fotografie text",
+            chunk_id="it-1",
+            module="Medien",
+            component="it",
+            version="1.0",
+            page_id="Medien:pages:index",
+            section_id="fotografie",
+            metadata={"component_title": "IT"},
+        )
+        mock_searcher.search = lambda **kwargs: [  # type: ignore[method-assign]
+            ScoredChunk(chunk=chunk, score=1.0, sources={"bm25": 1})
+        ]
+        tool = RetrievalTool(mock_searcher, mock_llm_client)
+
+        result = tool.search(_ctx(), query="test query")
+
+        assert result[0]["link"] == "IT > Medien #fotografie"
+        assert "Medien:pages:index" not in result[0]["link"]
 
     def test_search_records_chunks_in_state(
         self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient

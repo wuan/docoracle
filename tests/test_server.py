@@ -111,6 +111,14 @@ def fake_parts(monkeypatch, tmp_path: Path):
             "answer": "an answer",
             "confidence": 0.9,
             "citations": ["ref1"],
+            "citation_details": [
+                {
+                    "citation": "ref1",
+                    "label": None,
+                    "link": None,
+                    "url": None,
+                }
+            ],
             "sources": ["ROOT:pages:index"],
             "retrieved_count": 2,
             "retrieval_mode": "hybrid",
@@ -120,6 +128,7 @@ def fake_parts(monkeypatch, tmp_path: Path):
                     "module": "ROOT",
                     "component": "docoracle",
                     "section_title": "Index",
+                    "citation_label": "docoracle",
                     "text": "x" * 250,
                     "sources": {"hybrid": 1},
                 }
@@ -437,6 +446,14 @@ def test_ask_returns_detailed_response(client: TestClient):
     assert body["answer"] == "an answer"
     assert body["confidence"] == 0.9
     assert body["citations"] == ["ref1"]
+    assert body["citation_details"] == [
+        {
+            "citation": "ref1",
+            "label": None,
+            "link": None,
+            "url": None,
+        }
+    ]
     assert body["retrieved_count"] == 2
     assert body["retrieval_mode"] == "hybrid"
     assert len(body["source_details"]) == 1
@@ -444,10 +461,40 @@ def test_ask_returns_detailed_response(client: TestClient):
     assert detail["module"] == "ROOT"
     assert detail["component"] == "docoracle"
     assert detail["section_title"] == "Index"
+    assert detail["citation_label"] == "docoracle"
     # 250-char chunk text is truncated to a 200-char preview + ellipsis
     assert detail["text_preview"].endswith("...")
     assert len(detail["text_preview"]) == 203
     assert detail["sources"] == {"hybrid": 1}
+
+
+def test_ask_returns_resolved_citation_details(client: TestClient, fake_parts):
+    fake_parts.backend.ask_result["citations"] = ["IT > Medien #fotografie"]
+    fake_parts.backend.ask_result["citation_details"] = [
+        {
+            "citation": "IT > Medien #fotografie",
+            "label": "IT > Medien #fotografie",
+            "link": "Medien:pages:index#fotografie",
+            "url": "https://docs.example.com/it/1.0/Medien/index.html#fotografie",
+        }
+    ]
+    response = client.post("/ask", json={"question": "q"})
+    assert response.status_code == 200
+    assert response.json()["citation_details"] == [
+        {
+            "citation": "IT > Medien #fotografie",
+            "label": "IT > Medien #fotografie",
+            "link": "Medien:pages:index#fotografie",
+            "url": "https://docs.example.com/it/1.0/Medien/index.html#fotografie",
+        }
+    ]
+
+
+def test_ask_defaults_citation_details_when_backend_omits_them(client: TestClient, fake_parts):
+    fake_parts.backend.ask_result.pop("citation_details", None)
+    response = client.post("/ask", json={"question": "q"})
+    assert response.status_code == 200
+    assert response.json()["citation_details"] == []
 
 
 def test_ask_response_includes_usage(client: TestClient):
@@ -704,6 +751,13 @@ def test_ui_renders_usage_and_handles_missing_or_unknown_cost(client: TestClient
     assert 'class="usage"' in body
     assert "0 tokens" in body
     assert "Cost" in body
+
+
+def test_ui_renders_clickable_citation_details(client: TestClient):
+    body = client.get("/ui").text
+    assert "citation_details" in body
+    assert 'target="_blank" rel="noopener noreferrer"' in body
+    assert 'a.citation-chip:hover' in body
 
 
 def test_ui_returns_404_fallback_when_file_missing(client: TestClient, monkeypatch):

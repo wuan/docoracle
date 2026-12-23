@@ -140,10 +140,18 @@ class SourceLink(BaseModel):
     component: str
     breadcrumb: str | None = None
     section_title: str | None = None
+    citation_label: str | None = None
     text_preview: str
     sources: dict[str, int] = Field(
         default_factory=dict, description="retriever name -> 1-based rank"
     )
+
+
+class CitationDetail(BaseModel):
+    citation: str
+    label: str | None = None
+    link: str | None = None
+    url: str | None = None
 
 
 class UsageInfo(BaseModel):
@@ -169,6 +177,10 @@ class AskResponse(BaseModel):
     citations: list[str] = Field(
         default_factory=list,
         description="Source references cited by the model",
+    )
+    citation_details: list[CitationDetail] = Field(
+        default_factory=list,
+        description="Resolved citation details aligned with citations",
     )
     reasoning: str | None = Field(
         None,
@@ -543,6 +555,7 @@ async def ask(request: AskRequest):
                 component=chunk.get("component", "unknown"),
                 breadcrumb=chunk.get("breadcrumb"),
                 section_title=chunk.get("section_title"),
+                citation_label=chunk.get("citation_label"),
                 text_preview=chunk["text"][:200] + "..."
                 if len(chunk["text"]) > 200
                 else chunk["text"],
@@ -570,6 +583,7 @@ async def ask(request: AskRequest):
         answer=result["answer"],
         confidence=result.get("confidence"),
         citations=result.get("citations", []),
+        citation_details=result.get("citation_details", []),
         reasoning=result.get("reasoning"),
         sources=result.get("sources", []),
         source_details=source_details,

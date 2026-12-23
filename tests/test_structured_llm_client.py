@@ -613,6 +613,12 @@ def _build_engine(llm_client):
 
 
 class TestQAEngineStructuredOutput:
+    def test_answer_response_citations_guidance_uses_compact_label_example(self):
+        description = AnswerResponse.model_json_schema()["properties"]["citations"]["description"]
+
+        assert "IT > Medien #fotografie" in description
+        assert "module:pages:" not in description
+
     def test_surfaces_confidence_citations_and_reasoning(self):
         response = AnswerResponse(
             answer="yes",

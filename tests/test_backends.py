@@ -71,6 +71,27 @@ def _scored(chunk_id: str, rank: int) -> Any:
     return ScoredChunk(chunk=chunk, score=1.0, sources={"bm25": rank})
 
 
+def _it_scored(chunk_id: str = "it-1", rank: int = 1) -> Any:
+    from docoracle.core.search_index import ScoredChunk
+
+    chunk = Chunk(
+        text="Fotografie",
+        chunk_id=chunk_id,
+        module="Medien",
+        component="it",
+        version="1.0",
+        page_id="Medien:pages:index",
+        section_id="fotografie",
+        section_title="Fotografie",
+        source_file="modules/Medien/pages/index.adoc",
+        metadata={"component_title": "IT"},
+    )
+    return ScoredChunk(chunk=chunk, score=1.0, sources={"bm25": rank})
+
+
+_IT_URL = "https://docs.example.com/it/1.0/Medien/index.html#fotografie"
+
+
 # =============================================================================
 # PROTOCOL
 # =============================================================================
@@ -97,6 +118,25 @@ def test_plain_object_does_not_satisfy_protocol() -> None:
 # =============================================================================
 
 
+def test_engine_context_marker_uses_citation_label() -> None:
+    chunk = Chunk(
+        text="alpha bravo",
+        chunk_id="label-1",
+        module="Medien",
+        component="it",
+        version="v",
+        page_id="Medien:pages:index",
+        section_id="fotografie",
+        metadata={"component_title": "IT"},
+    )
+    engine = QAEngine(_searcher(), _LLM(), config=Config())
+
+    context = engine._build_context([chunk])
+
+    assert "[Source 1: IT > Medien #fotografie]" in context
+    assert "Medien:pages:index" not in context
+
+
 def test_build_answer_result_has_full_field_set() -> None:
     result = build_answer_result(
         question="q",
@@ -110,6 +150,7 @@ def test_build_answer_result_has_full_field_set() -> None:
         "answer",
         "confidence",
         "citations",
+        "citation_details",
         "reasoning",
         "sources",
         "chunk_details",
@@ -119,6 +160,83 @@ def test_build_answer_result_has_full_field_set() -> None:
     }
     assert result["retrieved_count"] == 1
     assert result["chunk_details"][0]["sources"] == {"bm25": 1}
+
+
+def test_build_answer_result_resolves_citation_by_label() -> None:
+    result = build_answer_result(
+        question="q",
+        response=AnswerResponse(answer="a", citations=["  IT > Medien #fotografie  "]),
+        results=[_it_scored()],
+        mode="bm25",
+        site_url="https://docs.example.com",
+    )
+
+    assert result["citations"] == ["  IT > Medien #fotografie  "]
+    assert result["chunk_details"][0]["citation_label"] == "IT > Medien #fotografie"
+    assert result["citation_details"] == [
+        {
+            "citation": "  IT > Medien #fotografie  ",
+            "label": "IT > Medien #fotografie",
+            "link": "Medien:pages:index#fotografie",
+            "url": _IT_URL,
+        }
+    ]
+
+
+def test_build_answer_result_resolves_citation_by_legacy_link() -> None:
+    result = build_answer_result(
+        question="q",
+        response=AnswerResponse(answer="a", citations=["Medien:pages:index#fotografie"]),
+        results=[_it_scored()],
+        mode="bm25",
+        site_url="https://docs.example.com",
+    )
+
+    assert result["citation_details"] == [
+        {
+            "citation": "Medien:pages:index#fotografie",
+            "label": "IT > Medien #fotografie",
+            "link": "Medien:pages:index#fotografie",
+            "url": _IT_URL,
+        }
+    ]
+
+
+def test_build_answer_result_preserves_unresolved_citation() -> None:
+    result = build_answer_result(
+        question="q",
+        response=AnswerResponse(
+            answer="a",
+            citations=["IT > Medien #fotografie", "Unknown citation"],
+        ),
+        results=[_it_scored()],
+        mode="bm25",
+        site_url="https://docs.example.com",
+    )
+
+    assert len(result["citation_details"]) == 2
+    assert result["citation_details"][0]["label"] == "IT > Medien #fotografie"
+    assert result["citation_details"][1] == {
+        "citation": "Unknown citation",
+        "label": None,
+        "link": None,
+        "url": None,
+    }
+
+
+def test_build_answer_result_resolved_citation_without_site_url() -> None:
+    result = build_answer_result(
+        question="q",
+        response=AnswerResponse(answer="a", citations=["IT > Medien #fotografie"]),
+        results=[_it_scored()],
+        mode="bm25",
+        site_url=None,
+    )
+
+    detail = result["citation_details"][0]
+    assert detail["label"] == "IT > Medien #fotografie"
+    assert detail["link"] == "Medien:pages:index#fotografie"
+    assert detail["url"] is None
 
 
 def test_build_answer_result_dedupes() -> None:

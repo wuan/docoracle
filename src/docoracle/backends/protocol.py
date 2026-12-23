@@ -112,26 +112,52 @@ def build_answer_result(
     """
     results = dedupe_scored_chunks(results)
     usage_summary = usage if usage is not None else UsageSummary()
+    chunk_details = [
+        {
+            "link": r.chunk.get_link(),
+            "url": r.chunk.site_url(site_url),
+            "text": r.chunk.text[:200] + "..." if len(r.chunk.text) > 200 else r.chunk.text,
+            "module": r.chunk.module,
+            "component": r.chunk.component,
+            "breadcrumb": r.chunk.breadcrumb,
+            "section_title": r.chunk.section_title,
+            "citation_label": r.chunk.citation_label,
+            "sources": r.sources,
+        }
+        for r in results
+    ]
+    label_map = {detail["citation_label"]: detail for detail in chunk_details}
+    link_map = {detail["link"]: detail for detail in chunk_details}
+    citation_details: list[dict[str, Any]] = []
+    for citation in response.citations:
+        matched = label_map.get(citation.strip()) or link_map.get(citation.strip())
+        if matched is not None:
+            citation_details.append(
+                {
+                    "citation": citation,
+                    "label": matched["citation_label"],
+                    "link": matched["link"],
+                    "url": matched["url"],
+                }
+            )
+        else:
+            citation_details.append(
+                {
+                    "citation": citation,
+                    "label": None,
+                    "link": None,
+                    "url": None,
+                }
+            )
     return {
         "question": question,
         "answer": response.answer,
         "confidence": response.confidence,
         "citations": list(response.citations),
+        "citation_details": citation_details,
         "reasoning": response.reasoning,
         "sources": [r.chunk.get_link() for r in results],
-        "chunk_details": [
-            {
-                "link": r.chunk.get_link(),
-                "url": r.chunk.site_url(site_url),
-                "text": r.chunk.text[:200] + "..." if len(r.chunk.text) > 200 else r.chunk.text,
-                "module": r.chunk.module,
-                "component": r.chunk.component,
-                "breadcrumb": r.chunk.breadcrumb,
-                "section_title": r.chunk.section_title,
-                "sources": r.sources,
-            }
-            for r in results
-        ],
+        "chunk_details": chunk_details,
         "retrieved_count": len(results),
         "retrieval_mode": mode,
         "usage": usage_summary.to_dict(),

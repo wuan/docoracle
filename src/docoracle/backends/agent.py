@@ -81,7 +81,7 @@ class RetrievalTool:
             version: Optional component version filter.
 
         Returns:
-            Matching chunks with their text, link, and Antora metadata.
+            Matching chunks with their text, citation label, and Antora metadata.
         """
         tool_filters: dict[str, Any] = {}
         if module:
@@ -110,7 +110,7 @@ class RetrievalTool:
         ctx.deps.results.extend(results)
         return [
             {
-                "link": r.chunk.get_link(),
+                "link": r.chunk.citation_label,
                 "module": r.chunk.module,
                 "component": r.chunk.component,
                 "section_title": r.chunk.section_title,

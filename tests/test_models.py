@@ -214,3 +214,35 @@ def test_breadcrumb_falls_back_to_component_id():
 def test_site_url_strips_trailing_slash_from_base():
     url = _chunk().site_url("https://docs.example.com/")
     assert url == "https://docs.example.com/docs/latest/Guide.html"
+
+
+def test_citation_label_with_component_title_module_and_section():
+    chunk = _chunk(
+        component="it",
+        module="Medien",
+        section_id="fotografie",
+        metadata={"component_title": "IT"},
+    )
+    assert chunk.citation_label == "IT > Medien #fotografie"
+
+
+def test_citation_label_without_section():
+    chunk = _chunk(
+        component="it",
+        module="Medien",
+        metadata={"component_title": "IT"},
+    )
+    assert chunk.citation_label == "IT > Medien"
+
+
+def test_citation_label_omits_root_module():
+    chunk = _chunk(
+        component="it",
+        section_id="fotografie",
+        metadata={"component_title": "IT"},
+    )
+    assert chunk.citation_label == "IT #fotografie"
+
+
+def test_citation_label_falls_back_to_component_id():
+    assert _chunk().citation_label == "docs"

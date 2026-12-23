@@ -89,12 +89,25 @@ Retrieval is the same regardless of how the answer is produced. Two interchangea
   chunks are collected per run and reported with the same result shape.
 
 Both backends return the same detailed result: the answer, model confidence and
-citations, the reasoning (if any), the sources, per-chunk details with
-provenance, the retrieved count, and the retrieval mode used. Which one runs is a
+citations, resolved citation details, the reasoning (if any), the sources,
+per-chunk details with provenance, the retrieved count, and the retrieval mode
+used. Which one runs is a
 configuration choice (`docoracle.backend`, default `engine`); callers (CLI and web) do
 not change. Both generate their answer through pydantic-ai's native structured
 output, so the response is validated against the answer schema at the provider
 boundary.
+
+### Source citations
+
+The model cites sources using compact labels such as
+`IT > Medien #fotografie`, built from the component display title (falling back
+to the identifier), the module (omitted for `ROOT` or a duplicate of the
+component label), and the section ID when present. The engine's
+`[Source N: ...]` markers and the agent retrieval tool both use this label
+instead of the internal `module:pages:page#section` link. The detailed result
+adds a `citation_details` list aligned with `citations`, resolving each returned
+citation by compact label first and legacy internal link second. Unresolved
+citations are preserved as plain entries without a label or URL.
 
 ## The browser session workflow
 
@@ -118,7 +131,10 @@ typical session proceeds like this:
 
 4. **Answer and confidence.** The response's `answer` is rendered as sanitized
    markdown. If the model returned a confidence value, it is shown as a coloured
-   badge; any model citations appear as chips.
+   badge; model citations appear as chips. Resolved citations link to the
+   published page with the compact label as their text when a site URL is
+   available, render as plain label text when no URL can be derived, and
+   unresolved citations stay plain text.
 
 5. **Reasoning.** If the response includes `reasoning`, it is shown in a
    collapsible block; otherwise the block stays hidden.
@@ -143,7 +159,7 @@ browser                         server
   |  <---- total_chunks, modules_by_component, retrieval_mode
   |
   |  POST /ask {question,module,k} ----> select backend, retrieve, generate
-  |  <---- answer, confidence, citations, reasoning,
+  |  <---- answer, confidence, citations, citation_details, reasoning,
   |        sources, source_details, retrieved_count, retrieval_mode
   |
   |  render + save question to localStorage

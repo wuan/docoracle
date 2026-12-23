@@ -228,7 +228,7 @@ class QAEngine:
         """
         context_parts: list[str] = []
         for i, chunk in enumerate(chunks, 1):
-            source_ref = f"[Source {i}: {chunk.get_link()}]"
+            source_ref = f"[Source {i}: {chunk.citation_label}]"
             if chunk.section_title:
                 context_parts.append(f"\n=== {chunk.section_title} ({chunk.module}) ===")
             context_parts.append(chunk.text)

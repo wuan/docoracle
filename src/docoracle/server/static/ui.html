@@ -306,7 +306,13 @@
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
             font-size: 0.78rem;
             color: var(--text-secondary);
+            text-decoration: none;
             word-break: break-all;
+        }
+
+        a.citation-chip:hover {
+            color: var(--accent);
+            border-color: var(--accent);
         }
 
         .reasoning {
@@ -692,10 +698,26 @@
                 `);
             }
 
-            if (Array.isArray(data.citations) && data.citations.length > 0) {
-                const chips = data.citations
-                    .filter(c => c !== null && c !== undefined && String(c).length > 0)
-                    .map(c => `<span class="citation-chip">${escapeHtml(c)}</span>`)
+            const citationDetails =
+                Array.isArray(data.citation_details) && data.citation_details.length > 0
+                    ? data.citation_details
+                    : Array.isArray(data.citations)
+                      ? data.citations.map(c => ({ citation: c }))
+                      : [];
+            if (citationDetails.length > 0) {
+                const chips = citationDetails
+                    .filter(entry => {
+                        const text = entry && (entry.label || entry.citation);
+                        return text !== null && text !== undefined && String(text).length > 0;
+                    })
+                    .map(entry => {
+                        const label = entry.label || entry.citation;
+                        const url = entry.url;
+                        if (url) {
+                            return `<a class="citation-chip" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+                        }
+                        return `<span class="citation-chip">${escapeHtml(label)}</span>`;
+                    })
                     .join('');
                 if (chips) {
                     parts.push(`<div class="citations" aria-label="Citations">${chips}</div>`);

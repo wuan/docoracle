@@ -25,7 +25,10 @@ class AnswerResponse(BaseModel):
     )
     citations: list[str] = Field(
         default_factory=list,
-        description="List of source citations (e.g. ['module:pages:install#setup', ...])",
+        description=(
+            "List of source citations using the compact source label "
+            "(e.g. ['IT > Medien #fotografie', ...])"
+        ),
     )
     reasoning: str | None = Field(
         None,
