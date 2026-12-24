@@ -161,6 +161,7 @@ The server will start at `http://localhost:8000`
 | GET | `/` or `/ui` | Web UI interface |
 | GET | `/health` | Health check |
 | GET | `/info` | Vector store statistics |
+| GET | `/history` | Browse recorded requests with filters and pagination |
 | POST | `/ingest` | Ingest documentation |
 | POST | `/ask` | Ask a question |
 | POST | `/search` | Search similar chunks |
@@ -201,6 +202,35 @@ model/provider pricing is unknown and `0.0` when a request made no model calls.
 Every HTTP request (`/ask`, `/search`, `/ingest`) is also written to the SQLite
 request log with `source="http"`.
 
+#### Request history
+
+`GET /history` reads the SQLite request log without modifying it. Results are
+ordered newest first and wrapped as `{"items": [...], "total": n}`, where
+`total` counts all matching rows independently of the page. Query parameters:
+
+| Parameter | Values | Default |
+|-----------|--------|---------|
+| `kind` | `ask`, `search`, `ingest` | all |
+| `source` | `http`, `cli` | all |
+| `status` | `ok`, `error` | all |
+| `q` | case-insensitive substring of `request_text` | none |
+| `limit` | positive integer, capped at `200` | `50` |
+| `offset` | non-negative integer | `0` |
+
+Each item contains stored request-log fields only: `id`, `created_at`, `kind`,
+`source`, `status`, `error`, `duration_ms`, `backend`, `model`,
+`retrieval_mode`, `request_text`, the token counts (`input_tokens`,
+`output_tokens`, `cache_read_tokens`, `cache_write_tokens`,
+`embedding_tokens`), `requests_count`, `tool_calls`, `cost_usd` (`null` when
+pricing is unknown), `usage` (per-call breakdown), and `details`. Generated
+answers, reasoning, citations, and retrieved chunk text are never included.
+
+Unsupported `kind`, `source`, or `status` values and non-positive `limit` or
+negative `offset` return `422`. If the configured request-log database does not
+exist, the endpoint returns `{"items": [], "total": 0}` without creating the
+file. Like the rest of the API, `/history` is unauthenticated; run DocOracle
+only on a trusted network.
+
 ### Automatic store reload
 
 A running server checks the store's `store_version.json` marker at the start of
@@ -227,7 +257,10 @@ Features:
 - Filter by module
 - View retrieved sources with links and clickable citations to the published site
 - See token usage and cost in each answer's result metadata (unknown pricing is shown as `unknown`)
-- Question history with local storage
+- Server-backed History browser (`GET /history`) with timestamp, kind, source,
+  status, request text, duration, token/cost usage, kind filters, debounced text
+  search, "Load more" pagination, and expandable row details; clicking an `ask`
+  row re-runs the question, while clicking a `search` row prefills the input
 - Responsive design
 
 #### UI Screenshot Description

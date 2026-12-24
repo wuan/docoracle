@@ -48,6 +48,30 @@ CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests(created_at);
 CREATE INDEX IF NOT EXISTS idx_requests_kind ON requests(kind);
 """
 
+_ITEM_COLUMNS = (
+    "id",
+    "created_at",
+    "kind",
+    "source",
+    "status",
+    "error",
+    "duration_ms",
+    "backend",
+    "model",
+    "retrieval_mode",
+    "request_text",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "embedding_tokens",
+    "requests_count",
+    "tool_calls",
+    "cost_usd",
+    "usage_json",
+    "details_json",
+)
+
 
 class RequestStore:
     """Writes request rows to a local SQLite database."""
@@ -167,6 +191,112 @@ class RequestStore:
             conn.commit()
         finally:
             conn.close()
+
+    def list_requests(
+        self,
+        *,
+        kind: str | None = None,
+        source: str | None = None,
+        status: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List recorded requests newest first without creating the database."""
+        if not self.path.exists():
+            return [], 0
+        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        except sqlite3.OperationalError:
+            if not self.path.exists():
+                return [], 0
+            raise
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requests'"
+            ).fetchone()
+            if has_table is None:
+                return [], 0
+            clauses: list[str] = []
+            params: list[Any] = []
+            if kind is not None:
+                clauses.append("kind = ?")
+                params.append(kind)
+            if source is not None:
+                clauses.append("source = ?")
+                params.append(source)
+            if status is not None:
+                clauses.append("status = ?")
+                params.append(status)
+            if q:
+                clauses.append("LOWER(COALESCE(request_text, '')) LIKE ? ESCAPE '\\'")
+                params.append(f"%{self._escape_like(q.lower())}%")
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM requests{where}",
+                params,
+            ).fetchone()[0]
+            rows = conn.execute(
+                f"""
+                SELECT {", ".join(_ITEM_COLUMNS)}
+                FROM requests{where}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, limit, offset],
+            ).fetchall()
+        finally:
+            conn.close()
+        return [self._item_from_row(row) for row in rows], int(total)
+
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    @staticmethod
+    def _parse_usage(raw: Any) -> list[Any]:
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            return []
+        return parsed if isinstance(parsed, list) else []
+
+    @staticmethod
+    def _parse_details(raw: Any) -> dict[str, Any]:
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    @classmethod
+    def _item_from_row(cls, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "kind": row["kind"],
+            "source": row["source"],
+            "status": row["status"],
+            "error": row["error"],
+            "duration_ms": row["duration_ms"],
+            "backend": row["backend"],
+            "model": row["model"],
+            "retrieval_mode": row["retrieval_mode"],
+            "request_text": row["request_text"],
+            "input_tokens": row["input_tokens"],
+            "output_tokens": row["output_tokens"],
+            "cache_read_tokens": row["cache_read_tokens"],
+            "cache_write_tokens": row["cache_write_tokens"],
+            "embedding_tokens": row["embedding_tokens"],
+            "requests_count": row["requests_count"],
+            "tool_calls": row["tool_calls"],
+            "cost_usd": row["cost_usd"],
+            "usage": cls._parse_usage(row["usage_json"]),
+            "details": cls._parse_details(row["details_json"]),
+        }
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)

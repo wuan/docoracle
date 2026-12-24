@@ -496,25 +496,148 @@
             margin-bottom: 1rem;
         }
 
+        .history-controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+
+        .history-kind-filters {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+        }
+
+        .history-filter {
+            padding: 0.35rem 0.75rem;
+            font-size: 0.8rem;
+            background: var(--bg-tertiary);
+            color: var(--text-secondary);
+            border: 1px solid var(--border);
+            border-radius: 999px;
+        }
+
+        .history-filter:hover {
+            background: var(--bg-secondary);
+        }
+
+        .history-filter.active {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: white;
+        }
+
+        .history-controls input[type="text"] {
+            flex: 1;
+            min-width: 180px;
+            width: auto;
+            padding: 0.5rem 0.75rem;
+            font-size: 0.9rem;
+        }
+
         .history-item {
             background: var(--bg-tertiary);
             border-radius: 8px;
-            padding: 0.75rem 1rem;
             margin-bottom: 0.5rem;
+            overflow: hidden;
+        }
+
+        .history-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.5rem 0.75rem;
+            padding: 0.65rem 0.9rem;
             cursor: pointer;
             transition: background-color 0.2s;
         }
 
-        .history-item:hover {
+        .history-row:hover {
             background: var(--bg-secondary);
         }
 
-        .history-question {
-            font-size: 0.875rem;
+        .history-time,
+        .history-duration,
+        .history-kind,
+        .history-source,
+        .history-status {
+            font-size: 0.75rem;
             color: var(--text-secondary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .history-kind,
+        .history-source,
+        .history-status {
+            padding: 0.1rem 0.45rem;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            background: var(--bg-secondary);
+        }
+
+        .history-status-error {
+            color: var(--error);
+            border-color: var(--error);
+        }
+
+        .history-question {
+            flex: 1 1 240px;
+            min-width: 0;
+            font-size: 0.875rem;
+            color: var(--text-primary);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+        }
+
+        .history-toggle {
+            padding: 0.15rem 0.45rem;
+            font-size: 0.8rem;
+            background: transparent;
+            color: var(--text-secondary);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+        }
+
+        .history-toggle:hover {
+            background: var(--bg-secondary);
+        }
+
+        .history-details {
+            padding: 0.75rem 0.9rem;
+            border-top: 1px solid var(--border);
+            background: var(--bg-secondary);
+            font-size: 0.8rem;
+        }
+
+        .history-details-grid {
+            display: grid;
+            grid-template-columns: max-content 1fr;
+            gap: 0.3rem 0.75rem;
+            word-break: break-word;
+        }
+
+        .history-details-label {
+            color: var(--text-secondary);
+        }
+
+        .history-details pre {
+            margin: 0;
+            white-space: pre-wrap;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.78rem;
+        }
+
+        .history-footer {
+            margin-top: 0.75rem;
+            text-align: center;
+        }
+
+        .history-load-more {
+            padding: 0.45rem 1rem;
+            font-size: 0.85rem;
         }
     </style>
 </head>
@@ -597,15 +720,26 @@
         </div>
 
         <div class="card history" id="history" style="display:none;">
-            <h3>Recent Questions</h3>
+            <h3>History</h3>
+            <div class="history-controls">
+                <div class="history-kind-filters" id="historyKindFilters">
+                    <button type="button" class="history-filter active" data-kind="">All</button>
+                    <button type="button" class="history-filter" data-kind="ask">Ask</button>
+                    <button type="button" class="history-filter" data-kind="search">Search</button>
+                    <button type="button" class="history-filter" data-kind="ingest">Ingest</button>
+                </div>
+                <input type="text" id="historySearch" placeholder="Search request text">
+            </div>
             <div id="historyList"></div>
+            <div class="history-footer">
+                <button type="button" id="historyLoadMore" class="history-load-more" style="display:none;">Load more</button>
+            </div>
         </div>
     </div>
 
     <script type="module">
         // const API_BASE = window.location.origin + window.location.pathname.replace(/\/ui\.html?$/, '');
         const API_BASE = window.location.origin;
-        let history = JSON.parse(localStorage.getItem('qaHistory') || '[]');
 
         // Escape HTML special characters before injecting into innerHTML. Used
         // for any string we don't trust to be HTML (chunk text, titles, etc.).
@@ -742,6 +876,9 @@
         const errorDiv = document.getElementById('error');
         const historyDiv = document.getElementById('history');
         const historyList = document.getElementById('historyList');
+        const historyKindFilters = document.getElementById('historyKindFilters');
+        const historySearch = document.getElementById('historySearch');
+        const historyLoadMore = document.getElementById('historyLoadMore');
         const clearBtn = document.getElementById('clearBtn');
         const statusDiv = document.getElementById('status');
 
@@ -920,8 +1057,8 @@
 
                 resultsDiv.style.display = 'block';
 
-                // Add to history
-                addToHistory(question);
+                // Refresh the server-backed history list.
+                loadHistory(true);
 
             } catch (err) {
                 errorDiv.textContent = 'Error: ' + err.message;
@@ -947,37 +1084,200 @@
             errorDiv.style.display = 'none';
         });
 
-        // History functions
-        function addToHistory(question) {
-            history.unshift({
-                question: question,
-                timestamp: Date.now()
-            });
+        // History browser backed by GET /history.
+        const HISTORY_PAGE_SIZE = 50;
+        let historyItems = [];
+        let historyTotal = 0;
+        let historyKind = '';
+        let historyQuery = '';
+        let historyRequestSeq = 0;
+        let historySearchTimer = null;
 
-            if (history.length > 10) {
-                history = history.slice(0, 10);
+        function formatHistoryTime(value) {
+            if (!value) return '';
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) return String(value);
+            return date.toLocaleString();
+        }
+
+        function formatDurationMs(value) {
+            if (value === null || value === undefined) return '—';
+            const numeric = Number(value);
+            if (!Number.isFinite(numeric)) return '—';
+            if (numeric >= 1000) return (numeric / 1000).toFixed(2) + ' s';
+            return Math.round(numeric) + ' ms';
+        }
+
+        function renderHistoryUsage(item) {
+            const toCount = value => {
+                const numeric = Number(value);
+                return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+            };
+            const inputTokens = toCount(item.input_tokens);
+            const outputTokens = toCount(item.output_tokens);
+            const embeddingTokens = toCount(item.embedding_tokens);
+            const parts = [];
+            if (inputTokens || outputTokens) {
+                parts.push(`${inputTokens} in / ${outputTokens} out`);
             }
+            if (embeddingTokens) {
+                parts.push(`${embeddingTokens} embedding`);
+            }
+            if (parts.length === 0) {
+                parts.push('0 tokens');
+            }
+            const costText = formatUsageCost(item.cost_usd);
+            return `
+                <span class="usage" title="Request usage">
+                    <span>Tokens</span>
+                    <span class="usage-value">${escapeHtml(parts.join(' / '))}</span>
+                    <span>Cost</span>
+                    <span class="usage-value">${escapeHtml(costText)}</span>
+                </span>
+            `;
+        }
 
-            localStorage.setItem('qaHistory', JSON.stringify(history));
-            renderHistory();
-            historyDiv.style.display = 'block';
+        function renderHistoryDetails(item) {
+            const details = item.details && typeof item.details === 'object'
+                ? JSON.stringify(item.details, null, 2)
+                : '{}';
+            const rows = [
+                ['Backend', item.backend],
+                ['Model', item.model],
+                ['Mode', item.retrieval_mode],
+                ['Tool calls', item.tool_calls],
+                ['Details', details],
+                ['Error', item.error],
+            ];
+            return `
+                <div class="history-details-grid">
+                    ${rows.map(([label, value]) => {
+                        const text = value === null || value === undefined || value === ''
+                            ? '—'
+                            : value;
+                        return `
+                            <div class="history-details-label">${escapeHtml(label)}</div>
+                            <pre>${escapeHtml(text)}</pre>
+                        `;
+                    }).join('')}
+                </div>
+            `;
         }
 
         function renderHistory() {
-            historyList.innerHTML = history.map(item => `
-                <div class="history-item" data-question="${escapeHtml(item.question)}">
-                    <span class="history-question">${escapeHtml(item.question)}</span>
-                </div>
-            `).join('');
+            if (historyItems.length === 0) {
+                historyList.innerHTML = '';
+                historyLoadMore.style.display = 'none';
+                const hasActiveFilter = Boolean(historyKind || historyQuery.trim());
+                historyDiv.style.display = hasActiveFilter ? 'block' : 'none';
+                return;
+            }
+            historyDiv.style.display = 'block';
+            historyList.innerHTML = historyItems.map((item, index) => {
+                const statusClass = item.status === 'error' ? ' history-status-error' : '';
+                const requestText = item.request_text === null || item.request_text === undefined
+                    ? '(no request text)'
+                    : item.request_text;
+                return `
+                    <div class="history-item" data-index="${index}">
+                        <div class="history-row">
+                            <span class="history-time">${escapeHtml(formatHistoryTime(item.created_at))}</span>
+                            <span class="history-kind">${escapeHtml(item.kind)}</span>
+                            <span class="history-source">${escapeHtml(item.source)}</span>
+                            <span class="history-status${statusClass}">${escapeHtml(item.status)}</span>
+                            <span class="history-question" title="${escapeHtml(requestText)}">${escapeHtml(requestText)}</span>
+                            <span class="history-duration">${escapeHtml(formatDurationMs(item.duration_ms))}</span>
+                            ${renderHistoryUsage(item)}
+                            <button type="button" class="history-toggle" aria-expanded="false" title="Show details">▸</button>
+                        </div>
+                        <div class="history-details" hidden>${renderHistoryDetails(item)}</div>
+                    </div>
+                `;
+            }).join('');
+            historyLoadMore.style.display = historyItems.length < historyTotal ? 'inline-flex' : 'none';
         }
 
-        // Delegated click handler: history items load the question back into
-        // the input and re-submit.
+        async function loadHistory(reset = false) {
+            if (reset) {
+                historyItems = [];
+                historyTotal = 0;
+            }
+            const offset = reset ? 0 : historyItems.length;
+            const params = new URLSearchParams();
+            params.set('limit', String(HISTORY_PAGE_SIZE));
+            params.set('offset', String(offset));
+            if (historyKind) params.set('kind', historyKind);
+            const query = historyQuery.trim();
+            if (query) params.set('q', query);
+            const seq = ++historyRequestSeq;
+            try {
+                const response = await fetch(API_BASE + '/history?' + params.toString());
+                if (!response.ok) {
+                    throw new Error(await response.text());
+                }
+                const data = await response.json();
+                if (seq !== historyRequestSeq) return;
+                const items = Array.isArray(data.items) ? data.items : [];
+                historyTotal = Number(data.total) || 0;
+                historyItems = reset ? items : historyItems.concat(items);
+                renderHistory();
+            } catch (err) {
+                if (seq !== historyRequestSeq) return;
+                console.error('Failed to load history:', err);
+                if (reset) {
+                    historyItems = [];
+                    historyTotal = 0;
+                    renderHistory();
+                }
+            }
+        }
+
+        historyKindFilters.addEventListener('click', (e) => {
+            const button = e.target.closest('.history-filter');
+            if (!button) return;
+            historyKind = button.dataset.kind || '';
+            for (const filter of historyKindFilters.querySelectorAll('.history-filter')) {
+                filter.classList.toggle('active', filter === button);
+            }
+            loadHistory(true);
+        });
+
+        historySearch.addEventListener('input', () => {
+            clearTimeout(historySearchTimer);
+            historySearchTimer = setTimeout(() => {
+                historyQuery = historySearch.value;
+                loadHistory(true);
+            }, 300);
+        });
+
+        historyLoadMore.addEventListener('click', () => {
+            loadHistory(false);
+        });
+
+        // Delegated click handler: the toggle expands row details. Clicking an
+        // ask row re-runs the question; search rows only prefill the input.
         historyList.addEventListener('click', (e) => {
-            const item = e.target.closest('.history-item');
-            if (!item) return;
-            questionInput.value = item.dataset.question || '';
-            form.requestSubmit();
+            const toggle = e.target.closest('.history-toggle');
+            if (toggle) {
+                const itemEl = toggle.closest('.history-item');
+                const detailsEl = itemEl.querySelector('.history-details');
+                const expanded = !detailsEl.hidden;
+                detailsEl.hidden = expanded;
+                toggle.setAttribute('aria-expanded', String(!expanded));
+                toggle.textContent = expanded ? '▸' : '▾';
+                return;
+            }
+            const row = e.target.closest('.history-row');
+            if (!row) return;
+            const itemEl = row.closest('.history-item');
+            const item = historyItems[Number(itemEl.dataset.index)];
+            if (!item || !item.request_text) return;
+            questionInput.value = item.request_text;
+            if (item.kind === 'ask') {
+                form.requestSubmit();
+            } else if (item.kind === 'search') {
+                questionInput.focus();
+            }
         });
 
         // Delegated click handler: source links with no real URL fall back to
@@ -995,12 +1295,7 @@
 
         // Initialize
         await loadModules();
-        renderHistory();
-
-        // Load last question if exists
-        if (history.length > 0) {
-            questionInput.placeholder = history[0].question;
-        }
+        await loadHistory(true);
     </script>
 </body>
 </html>

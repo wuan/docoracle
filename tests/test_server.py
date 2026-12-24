@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 from docoracle.core.config import Config
 from docoracle.core.hybrid_searcher import HybridSearcher
 from docoracle.core.models import Chunk
+from docoracle.core.request_store import RequestStore
+from docoracle.core.usage import UsageSummary
 from docoracle.server import main as server_main
 from docoracle.server.main import app
 
@@ -737,6 +739,197 @@ def test_failed_http_ask_is_recorded_with_partial_usage(
 
 
 # -----------------------------------------------------------------------------
+# History
+# -----------------------------------------------------------------------------
+
+
+def test_history_lists_filters_and_paginates_recorded_requests(client: TestClient, fake_parts):
+    store = RequestStore(fake_parts.db_path)
+    assert store.record(
+        kind="ask",
+        source="http",
+        request_text="Urlaub planen",
+        details={"module": "nav"},
+    )
+    assert store.record(
+        kind="search",
+        source="cli",
+        status="error",
+        error="boom",
+        request_text="urlaub docs",
+    )
+    assert store.record(
+        kind="ingest",
+        source="http",
+        request_text=None,
+        details={"added": 2},
+    )
+    assert store.record(
+        kind="ask",
+        source="cli",
+        status="error",
+        error="failed",
+        request_text="other",
+    )
+
+    response = client.get("/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"items", "total"}
+    assert body["total"] == 4
+    assert [item["request_text"] for item in body["items"]] == [
+        "other",
+        None,
+        "urlaub docs",
+        "Urlaub planen",
+    ]
+
+    filtered = client.get("/history", params={"kind": "search"}).json()
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["request_text"] == "urlaub docs"
+
+    cli_errors = client.get("/history", params={"source": "cli", "status": "error"}).json()
+    assert cli_errors["total"] == 2
+    assert [item["request_text"] for item in cli_errors["items"]] == ["other", "urlaub docs"]
+
+    searched = client.get("/history", params={"q": "URLAUB"}).json()
+    assert searched["total"] == 2
+    assert {item["request_text"] for item in searched["items"]} == {
+        "Urlaub planen",
+        "urlaub docs",
+    }
+
+    page = client.get("/history", params={"limit": 2, "offset": 1}).json()
+    assert page["total"] == 4
+    assert [item["request_text"] for item in page["items"]] == [None, "urlaub docs"]
+
+
+def test_history_default_limit_and_max_cap(client: TestClient, fake_parts):
+    store = RequestStore(fake_parts.db_path)
+    assert store.record(kind="search", source="http", request_text="row-0")
+    conn = sqlite3.connect(str(fake_parts.db_path))
+    try:
+        conn.executemany(
+            "INSERT INTO requests (created_at, kind, source, status, request_text) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00", "search", "http", "ok", f"row-{i}")
+                for i in range(1, 205)
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    default_page = client.get("/history").json()
+    assert default_page["total"] == 205
+    assert len(default_page["items"]) == 50
+
+    capped = client.get("/history", params={"limit": 999}).json()
+    assert capped["total"] == 205
+    assert len(capped["items"]) == 200
+
+
+def test_history_preserves_null_cost(client: TestClient, fake_parts):
+    assert RequestStore(fake_parts.db_path).record(
+        kind="search",
+        source="cli",
+        request_text="unknown price",
+        usage=UsageSummary(cost_usd=None),
+    )
+
+    item = client.get("/history").json()["items"][0]
+    assert item["cost_usd"] is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"kind": "bogus"},
+        {"source": "bogus"},
+        {"status": "bogus"},
+        {"limit": 0},
+        {"limit": -1},
+        {"offset": -1},
+        {"limit": "abc"},
+        {"offset": "abc"},
+    ],
+)
+def test_history_rejects_invalid_filters_and_pagination(client: TestClient, params):
+    response = client.get("/history", params=params)
+    assert response.status_code == 422
+
+
+def test_history_missing_database_returns_empty_without_creating_file(
+    client: TestClient, fake_parts, tmp_path: Path
+):
+    missing = tmp_path / "missing" / "requests.db"
+    fake_parts.config.request_log.path = str(missing)
+
+    response = client.get("/history")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 0}
+    assert not missing.exists()
+    assert not missing.parent.exists()
+
+
+def test_history_ask_item_contains_only_stored_fields_without_answer_content(
+    client: TestClient, fake_parts
+):
+    ask = client.post("/ask", json={"question": "How do I configure it?"})
+    assert ask.status_code == 200
+    assert ask.json()["answer"] == "an answer"
+
+    response = client.get("/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert set(item) == {
+        "id",
+        "created_at",
+        "kind",
+        "source",
+        "status",
+        "error",
+        "duration_ms",
+        "backend",
+        "model",
+        "retrieval_mode",
+        "request_text",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "embedding_tokens",
+        "requests_count",
+        "tool_calls",
+        "cost_usd",
+        "usage",
+        "details",
+    }
+    assert item["kind"] == "ask"
+    assert item["source"] == "http"
+    assert item["status"] == "ok"
+    assert item["request_text"] == "How do I configure it?"
+    assert item["backend"] == "engine"
+    assert item["model"] == fake_parts.config.generation.model
+    assert item["retrieval_mode"] == "hybrid"
+    assert item["input_tokens"] == 12
+    assert item["output_tokens"] == 3
+    assert item["cost_usd"] == pytest.approx(0.0015)
+    assert item["details"]["retrieved_count"] == 2
+    assert [entry["phase"] for entry in item["usage"]] == ["chat"]
+
+    dumped = json.dumps(item)
+    assert "an answer" not in dumped
+    assert "ref1" not in dumped
+    assert "x" * 50 not in dumped
+    assert "Some documentation text." not in dumped
+
+
+# -----------------------------------------------------------------------------
 # UI serving
 # -----------------------------------------------------------------------------
 
@@ -762,6 +955,26 @@ def test_ui_renders_usage_and_handles_missing_or_unknown_cost(client: TestClient
     assert 'class="usage"' in body
     assert "0 tokens" in body
     assert "Cost" in body
+
+
+def test_ui_uses_server_backed_history_without_local_storage(client: TestClient):
+    body = client.get("/ui").text
+    assert "qaHistory" not in body
+    assert "localStorage" not in body
+    assert "Recent Questions" not in body
+    assert "id=\"history\"" in body
+    assert "<h3>History</h3>" in body
+    assert "fetch(API_BASE + '/history?'" in body
+    assert 'data-kind="ask"' in body
+    assert 'data-kind="search"' in body
+    assert 'data-kind="ingest"' in body
+    assert "historySearch" in body
+    assert "historyLoadMore" in body
+    assert "history-details" in body
+    assert "renderHistoryDetails" in body
+    assert "formatUsageCost(item.cost_usd)" in body
+    assert "item.kind === 'ask'" in body
+    assert "item.kind === 'search'" in body
 
 
 def test_ui_renders_clickable_citation_details(client: TestClient):

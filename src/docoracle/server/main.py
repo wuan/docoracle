@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,6 +37,8 @@ load_dotenv()
 logger = logging.getLogger("server.main")
 
 DEFAULT_CONFIG_PATH = "config.yaml"
+HISTORY_LIMIT_DEFAULT = 50
+HISTORY_LIMIT_MAX = 200
 
 
 @dataclass(frozen=True)
@@ -483,6 +485,29 @@ async def get_info() -> dict[str, Any]:
         "components": components,
         "modules_by_component": modules_by_component,
     }
+
+
+@app.get("/history", responses={422: {"description": "Invalid filter or pagination value"}})
+async def get_history(
+    kind: Literal["ask", "search", "ingest"] | None = None,
+    source: Literal["http", "cli"] | None = None,
+    status: Literal["ok", "error"] | None = None,
+    q: str | None = None,
+    limit: int = Query(default=HISTORY_LIMIT_DEFAULT, ge=1),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Browse recorded requests from the SQLite request log."""
+    config = _get_config()
+    items, total = await asyncio.to_thread(
+        RequestStore(config.request_log.path).list_requests,
+        kind=kind,
+        source=source,
+        status=status,
+        q=q or None,
+        limit=min(limit, HISTORY_LIMIT_MAX),
+        offset=offset,
+    )
+    return {"items": items, "total": total}
 
 
 @app.post(

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from docoracle.core.request_store import RequestStore
-from docoracle.core.usage import UsageCollector
+from docoracle.core.usage import UsageCollector, UsageSummary
 
 
 def _collector() -> UsageCollector:
@@ -211,6 +211,179 @@ def test_failed_request_row_records_partial_usage(tmp_path: Path) -> None:
     assert row["requests_count"] == 1
     assert row["cost_usd"] == pytest.approx(0.0001)
     assert json.loads(row["usage_json"])[0]["phase"] == "embedding"
+
+
+def test_list_requests_filters_orders_and_paginates(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    store = RequestStore(db_path)
+    assert store.record(kind="ask", source="http", request_text="Urlaub planen", details={"k": 5})
+    assert store.record(
+        kind="search",
+        source="cli",
+        status="error",
+        error="boom",
+        request_text="urlaub docs",
+    )
+    assert store.record(kind="ingest", source="http", request_text=None, details={"added": 2})
+    assert store.record(
+        kind="ask",
+        source="cli",
+        status="error",
+        error="err",
+        request_text="other",
+    )
+
+    items, total = store.list_requests()
+    assert total == 4
+    assert [item["request_text"] for item in items] == [
+        "other",
+        None,
+        "urlaub docs",
+        "Urlaub planen",
+    ]
+
+    search_items, total = store.list_requests(kind="search")
+    assert total == 1
+    assert search_items[0]["request_text"] == "urlaub docs"
+
+    cli_errors, total = store.list_requests(source="cli", status="error")
+    assert total == 2
+    assert [item["request_text"] for item in cli_errors] == ["other", "urlaub docs"]
+
+    matches, total = store.list_requests(q="URLAUB")
+    assert total == 2
+    assert {item["request_text"] for item in matches} == {"Urlaub planen", "urlaub docs"}
+
+    page, total = store.list_requests(limit=2, offset=1)
+    assert total == 4
+    assert [item["request_text"] for item in page] == [None, "urlaub docs"]
+
+
+def test_list_requests_treats_like_wildcards_literally(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    store = RequestStore(db_path)
+    assert store.record(kind="search", source="http", request_text="100% done")
+    assert store.record(kind="search", source="http", request_text="100x done")
+
+    items, total = store.list_requests(q="100%")
+    assert total == 1
+    assert [item["request_text"] for item in items] == ["100% done"]
+
+
+def test_list_requests_missing_database_is_empty_and_does_not_create_file(tmp_path: Path) -> None:
+    db_path = tmp_path / "missing" / "requests.db"
+
+    items, total = RequestStore(db_path).list_requests()
+
+    assert (items, total) == ([], 0)
+    assert not db_path.exists()
+    assert not db_path.parent.exists()
+
+
+def test_list_requests_existing_database_without_table_is_empty(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    sqlite3.connect(str(db_path)).close()
+
+    assert RequestStore(db_path).list_requests() == ([], 0)
+
+
+def test_list_requests_returns_item_shape_and_preserves_null_cost(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    store = RequestStore(db_path)
+    assert store.record(
+        kind="ask",
+        source="http",
+        duration_ms=12.5,
+        backend="engine",
+        model="mistral-small-latest",
+        retrieval_mode="hybrid",
+        request_text="question",
+        collector=_collector(),
+        details={"module": "nav", "k": 5},
+    )
+    assert store.record(
+        kind="search",
+        source="cli",
+        request_text="no pricing",
+        usage=UsageSummary(cost_usd=None),
+    )
+
+    items, total = store.list_requests()
+    assert total == 2
+    no_pricing, ask = items
+
+    assert set(ask) == {
+        "id",
+        "created_at",
+        "kind",
+        "source",
+        "status",
+        "error",
+        "duration_ms",
+        "backend",
+        "model",
+        "retrieval_mode",
+        "request_text",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "embedding_tokens",
+        "requests_count",
+        "tool_calls",
+        "cost_usd",
+        "usage",
+        "details",
+    }
+    assert ask["kind"] == "ask"
+    assert ask["source"] == "http"
+    assert ask["status"] == "ok"
+    assert ask["error"] is None
+    assert ask["duration_ms"] == pytest.approx(12.5)
+    assert ask["backend"] == "engine"
+    assert ask["model"] == "mistral-small-latest"
+    assert ask["retrieval_mode"] == "hybrid"
+    assert ask["request_text"] == "question"
+    assert ask["input_tokens"] == 10
+    assert ask["output_tokens"] == 4
+    assert ask["cache_read_tokens"] == 0
+    assert ask["cache_write_tokens"] == 0
+    assert ask["embedding_tokens"] == 5
+    assert ask["requests_count"] == 2
+    assert ask["tool_calls"] == 2
+    assert ask["cost_usd"] == pytest.approx(0.0003)
+    assert [entry["phase"] for entry in ask["usage"]] == ["embedding", "chat"]
+    assert ask["details"] == {"module": "nav", "k": 5}
+
+    assert no_pricing["cost_usd"] is None
+    assert no_pricing["usage"] == []
+    assert no_pricing["details"] == {}
+
+
+def test_list_requests_falls_back_on_malformed_json_columns(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    store = RequestStore(db_path)
+    assert store.record(kind="search", source="http", request_text="malformed")
+    assert store.record(kind="search", source="http", request_text="wrong types")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "UPDATE requests SET usage_json = ?, details_json = ? WHERE request_text = ?",
+            ("not json", "{bad", "malformed"),
+        )
+        conn.execute(
+            "UPDATE requests SET usage_json = ?, details_json = ? WHERE request_text = ?",
+            ("{}", "[]", "wrong types"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    items, total = store.list_requests()
+    assert total == 2
+    for item in items:
+        assert item["usage"] == []
+        assert item["details"] == {}
 
 
 def test_concurrent_writers_append_without_loss(tmp_path: Path) -> None:
