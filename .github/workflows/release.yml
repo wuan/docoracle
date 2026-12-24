@@ -1,18 +1,16 @@
-name: Publish
+name: Release
 
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+"
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    name: build
+    name: Build distributions
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,7 +19,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Build
+      - name: Build sdist and wheel
         run: uv build
 
       - name: Upload distributions
@@ -29,9 +27,10 @@ jobs:
         with:
           name: dist
           path: dist/
+          retention-days: 5
 
   publish:
-    name: publish
+    name: Publish to PyPI
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -40,17 +39,11 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-
       - name: Download distributions
         uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
 
-      - name: Generate PEP 740 attestations
-        uses: astral-sh/attest-action@v0.0.8
-
-      - name: Publish
-        run: uv publish
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
