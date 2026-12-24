@@ -12,7 +12,7 @@ import logging
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .usage import UsageCollector, UsageSummary
 
@@ -262,7 +262,7 @@ class RequestStore:
             parsed = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError):
             return []
-        return parsed if isinstance(parsed, list) else []
+        return cast(list[Any], parsed) if isinstance(parsed, list) else []
 
     @staticmethod
     def _parse_details(raw: Any) -> dict[str, Any]:
@@ -270,7 +270,7 @@ class RequestStore:
             parsed = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError):
             return {}
-        return parsed if isinstance(parsed, dict) else {}
+        return cast(dict[str, Any], parsed) if isinstance(parsed, dict) else {}
 
     @classmethod
     def _item_from_row(cls, row: sqlite3.Row) -> dict[str, Any]:

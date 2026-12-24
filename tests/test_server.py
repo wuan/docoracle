@@ -813,7 +813,13 @@ def test_history_default_limit_and_max_cap(client: TestClient, fake_parts):
             "INSERT INTO requests (created_at, kind, source, status, request_text) "
             "VALUES (?, ?, ?, ?, ?)",
             [
-                (f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00", "search", "http", "ok", f"row-{i}")
+                (
+                    f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00",
+                    "search",
+                    "http",
+                    "ok",
+                    f"row-{i}",
+                )
                 for i in range(1, 205)
             ],
         )
@@ -962,7 +968,7 @@ def test_ui_uses_server_backed_history_without_local_storage(client: TestClient)
     assert "qaHistory" not in body
     assert "localStorage" not in body
     assert "Recent Questions" not in body
-    assert "id=\"history\"" in body
+    assert 'id="history"' in body
     assert "<h3>History</h3>" in body
     assert "fetch(API_BASE + '/history?'" in body
     assert 'data-kind="ask"' in body
