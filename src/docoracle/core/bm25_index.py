@@ -195,6 +195,7 @@ GERMAN_STOPWORDS: set[str] = {
     "ohne",
     "sehr",
     "sein",
+    "seit",
     "seine",
     "seinem",
     "seinen",
@@ -221,6 +222,11 @@ GERMAN_STOPWORDS: set[str] = {
     "unsem",
     "unsen",
     "unser",
+    "unsere",
+    "unserem",
+    "unseren",
+    "unserer",
+    "unseres",
     "unses",
     "unter",
     "von",
@@ -265,6 +271,51 @@ GERMAN_STOPWORDS: set[str] = {
 
 
 _TOKEN_RE = re.compile(r"\w+")
+_MIN_COMPOUND_OVERLAP = 4
+
+
+def content_terms(
+    text: str,
+    *,
+    stopwords: bool = True,
+    min_token_length: int = 2,
+) -> list[str]:
+    """Return lowercased content words without stopwords or stemming."""
+    if not text:
+        return []
+    terms = _TOKEN_RE.findall(text.lower())
+    if stopwords:
+        terms = [t for t in terms if t not in GERMAN_STOPWORDS]
+    if min_token_length > 1:
+        terms = [t for t in terms if len(t) >= min_token_length]
+    return terms
+
+
+def prepare_query_for_embedding(query: str, bm25: BM25Index | None = None) -> str:
+    """Strip question/function words before embedding a retrieval query.
+
+    Embedding the content words only keeps semantic retrieval stable across
+    phrasings like "Wo sind ...", "Seit wann ..." and "Welche ... haben wir?".
+    """
+    terms = bm25.content_tokens(query) if bm25 is not None else content_terms(query)
+    return " ".join(terms) or query
+
+
+def _compound_overlap(a: str, b: str) -> int:
+    """Return the longest prefix/suffix overlap shared by two compound tokens.
+
+    German compounds often appear as sub-compounds in documents (``Apfelbaum``
+    vs. ``Winterapfel``). Returns the length of the shared part when it is a
+    prefix or suffix of the shorter token and covers at least half of it, or
+    ``0`` when the tokens are not compound-related.
+    """
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) < _MIN_COMPOUND_OVERLAP:
+        return 0
+    for length in range(len(shorter), _MIN_COMPOUND_OVERLAP - 1, -1):
+        if shorter[:length] in longer or shorter[-length:] in longer:
+            return length if length * 2 >= len(shorter) else 0
+    return 0
 
 
 class BM25Index:
@@ -294,6 +345,7 @@ class BM25Index:
         # object across multiple ingest passes (``rank_bm25`` is not
         # natively appendable).
         self._tokenized_corpus: list[list[str]] = []
+        self._vocab: set[str] = set()
 
         self._stemmer: Any = None
         if stemming and stemming.lower() != "none":
@@ -303,18 +355,23 @@ class BM25Index:
     # Tokenization
     # ------------------------------------------------------------------
 
+    def content_tokens(self, text: str) -> list[str]:
+        """Return content words (stopwords removed, unstemmed)."""
+        return content_terms(
+            text,
+            stopwords=self.stopwords,
+            min_token_length=self.min_token_length,
+        )
+
     def tokenize(self, text: str) -> list[str]:
         """Apply the full German-aware tokenization pipeline to ``text``."""
-        if not text:
-            return []
-        text = text.lower()
-        tokens = _TOKEN_RE.findall(text)
-        if self.stopwords:
-            tokens = [t for t in tokens if t not in GERMAN_STOPWORDS]
-        if self.min_token_length > 1:
-            tokens = [t for t in tokens if len(t) >= self.min_token_length]
+        tokens = self.content_tokens(text)
         if self._stemmer is not None:
             tokens = [self._stemmer.stemWord(t) for t in tokens]  # type: ignore[attr-defined]
+        if self.stopwords:
+            # Filter again after stemming so inflected forms whose stem is a
+            # stopword (e.g. "unsere" -> "uns") are removed too.
+            tokens = [t for t in tokens if t not in GERMAN_STOPWORDS]
         return tokens
 
     # ------------------------------------------------------------------
@@ -327,6 +384,8 @@ class BM25Index:
             return
         tokenized = [self.tokenize(c.text) for c in chunks]
         self._tokenized_corpus.extend(tokenized)
+        for tokens in tokenized:
+            self._vocab.update(tokens)
         self._chunk_ids.extend(c.chunk_id for c in chunks)
         # Rebuild BM25 over the full accumulated corpus. Cheap at our scale.
         self._bm25 = BM25Okapi(self._tokenized_corpus, k1=self.k1, b=self.b)  # type: ignore[arg-type]
@@ -336,6 +395,7 @@ class BM25Index:
         self._bm25 = None
         self._chunk_ids = []
         self._tokenized_corpus = []
+        self._vocab = set()
         if chunks:
             self.add(chunks)
 
@@ -345,6 +405,7 @@ class BM25Index:
         k: int = 5,
         filters: dict[str, Any] | None = None,
         chunk_resolver: Any | None = None,
+        expand_compounds: bool = True,
     ) -> list[ScoredChunk]:
         """Return up to ``k`` chunks ranked by BM25 score for ``query``."""
         if self._bm25 is None or not self._chunk_ids:
@@ -354,6 +415,8 @@ class BM25Index:
         if not query_tokens:
             return []
 
+        if expand_compounds:
+            query_tokens = self._expand_compound_tokens(query_tokens)
         scores = self._bm25.get_scores(query_tokens)  # type: ignore[attr-defined]
 
         # Sort all scores descending and walk through them, applying
@@ -384,6 +447,27 @@ class BM25Index:
                 break
 
         return results
+
+    def _expand_compound_tokens(self, query_tokens: list[str]) -> list[str]:
+        """Add corpus tokens that are compound-related to query tokens.
+
+        Only query tokens absent from the index vocabulary are expanded, so
+        exact lexical matches are unaffected. Expanded tokens are deduplicated
+        before scoring.
+        """
+        if not self._vocab:
+            return query_tokens
+        seen = set(query_tokens)
+        expanded = list(query_tokens)
+        for token in query_tokens:
+            if token in self._vocab:
+                continue
+            for candidate in self._vocab:
+                if candidate in seen or not _compound_overlap(token, candidate):
+                    continue
+                seen.add(candidate)
+                expanded.append(candidate)
+        return expanded
 
     def save(self, path: Path) -> None:
         path = Path(path)
@@ -419,6 +503,7 @@ class BM25Index:
         self._bm25 = data["bm25"]
         self._chunk_ids = data["chunk_ids"]
         self._tokenized_corpus = data.get("tokenized_corpus", [])
+        self._vocab = {token for tokens in self._tokenized_corpus for token in tokens}
         params = data.get("params", {})
         self.k1 = params.get("k1", self.k1)
         self.b = params.get("b", self.b)

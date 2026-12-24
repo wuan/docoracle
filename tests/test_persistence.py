@@ -110,6 +110,27 @@ def test_bm25_search_works_after_roundtrip():
         assert len(results) > 0
 
 
+def test_bm25_compound_search_works_after_roundtrip():
+    with tempfile.TemporaryDirectory() as tmp:
+        chunk = Chunk(
+            text="Pflanze: Winterapfel Idared | Datum: 2020-11-15",
+            chunk_id="apple",
+            module="Garten",
+            component="allgemein",
+            version="latest",
+            page_id="Garten:pages:Pflanzgeschichte",
+        )
+        hs = HybridSearcher()
+        hs.add_chunks([chunk], [[1.0, 0.0]])
+        hs.save(tmp)
+
+        hs2 = HybridSearcher()
+        hs2.load(tmp)
+        results = hs2.search(query="Seit wann haben wir unsere Apfelbäume?", k=3, mode="bm25")
+        assert results
+        assert results[0].chunk.chunk_id == "apple"
+
+
 def test_load_returns_false_on_incompatible_chunks_pickle(capsys):
     """Stale chunks.pkl from a previous Chunk schema must not crash load().
 

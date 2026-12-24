@@ -202,6 +202,7 @@ class HybridSearcher:
             k=prefetch,
             filters=filters,
             chunk_resolver=self._resolve_chunk,
+            expand_compounds=False,
         )
 
         fused = self._rrf_fuse(semantic_results, bm25_results)

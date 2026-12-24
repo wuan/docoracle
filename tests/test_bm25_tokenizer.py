@@ -1,6 +1,11 @@
 """Tests for the BM25 tokenizer."""
 
-from docoracle.core.bm25_index import GERMAN_STOPWORDS, BM25Index
+from docoracle.core.bm25_index import (
+    GERMAN_STOPWORDS,
+    BM25Index,
+    prepare_query_for_embedding,
+)
+from docoracle.core.models import Chunk
 
 
 def test_stemming_collapses_inflected_plural_forms():
@@ -75,3 +80,46 @@ def test_stopwords_set_contains_german_function_words():
     assert "das" in GERMAN_STOPWORDS
     assert "und" in GERMAN_STOPWORDS
     assert "ist" in GERMAN_STOPWORDS
+
+
+def test_inflected_stopwords_are_filtered_after_stemming():
+    idx = BM25Index()
+    assert idx.tokenize("Wo sind unsere Apfelbäume?") == ["apfelbaum"]
+    assert idx.tokenize("Seit wann haben wir unsere Apfelbäume?") == ["apfelbaum"]
+
+
+def test_embedding_query_strips_question_words_consistently():
+    idx = BM25Index()
+    for question in (
+        "Wo sind unsere Apfelbäume?",
+        "Seit wann haben wir unsere Apfelbäume?",
+        "Welche Apfelbäume haben wir?",
+    ):
+        assert prepare_query_for_embedding(question, idx) == "apfelbäume"
+
+
+def test_search_matches_compound_against_document_subcompound():
+    idx = BM25Index()
+    texts = [
+        "Pflanze: Winterapfel Idared | Ort: Nordseite (Küche)",
+        "Unsere IT Dokumentation und Anleitungen",
+        "Heizung wird nicht richtig warm",
+        "Fahrten mit dem PKW nach London",
+    ]
+    chunks = [
+        Chunk(
+            text=text,
+            chunk_id="apple" if i == 0 else f"other-{i}",
+            module="Garten" if i == 0 else "ROOT",
+            component="allgemein",
+            version="latest",
+            page_id="Garten:pages:Pflanzgeschichte",
+        )
+        for i, text in enumerate(texts)
+    ]
+    idx.add(chunks)
+    lookup = {c.chunk_id: c for c in chunks}
+
+    results = idx.search("Wo sind unsere Apfelbäume?", k=5, chunk_resolver=lookup.get)
+    assert results[0].chunk.chunk_id == "apple"
+    assert results[0].score > 0

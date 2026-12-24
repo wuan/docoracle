@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..api.structured_llm_client import StructuredLLMClient
+from ..core.bm25_index import prepare_query_for_embedding
 from ..core.config import Config, get_config
 from ..core.hybrid_searcher import VALID_MODES, HybridSearcher
 from ..core.llm_outputs import AnswerResponse
@@ -81,7 +82,10 @@ class QAEngine:
     ) -> list[float] | None:
         """Embed the query only when the mode needs the semantic path."""
         if mode in ("hybrid", "semantic"):
-            return self.llm_client.embed([question], collector=collector)[0]
+            embedding_query = prepare_query_for_embedding(
+                question, getattr(self.searcher, "bm25", None)
+            )
+            return self.llm_client.embed([embedding_query], collector=collector)[0]
         return None
 
     def _retrieve(

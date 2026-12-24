@@ -25,6 +25,7 @@ from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.toolsets import AbstractToolset
 
 from ..api.structured_llm_client import StructuredLLMClient, build_chat_model
+from ..core.bm25_index import prepare_query_for_embedding
 from ..core.config import Config, get_config, resolve_api_key
 from ..core.hybrid_searcher import VALID_MODES
 from ..core.llm_outputs import AnswerResponse
@@ -98,7 +99,12 @@ class RetrievalTool:
         effective_k = ctx.deps.k or k or DEFAULT_TOP_K
         query_embedding: list[float] | None = None
         if mode in ("hybrid", "semantic"):
-            query_embedding = self.llm_client.embed([query], collector=ctx.deps.collector)[0]
+            embedding_query = prepare_query_for_embedding(
+                query, getattr(self.searcher, "bm25", None)
+            )
+            query_embedding = self.llm_client.embed(
+                [embedding_query], collector=ctx.deps.collector
+            )[0]
 
         results = self.searcher.search(
             query=query,
@@ -442,7 +448,10 @@ class QAAgent:
         mode = self.default_mode
         query_embedding: list[float] | None = None
         if mode in ("hybrid", "semantic"):
-            query_embedding = self.llm_client.embed([text], collector=collector)[0]
+            embedding_query = prepare_query_for_embedding(
+                text, getattr(self.searcher, "bm25", None)
+            )
+            query_embedding = self.llm_client.embed([embedding_query], collector=collector)[0]
         return self.searcher.search(
             query=text,
             query_embedding=query_embedding,

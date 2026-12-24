@@ -139,6 +139,8 @@ def fake_parts(monkeypatch, tmp_path: Path):
     config = Config()
     db_path = tmp_path / "requests.db"
     config.request_log.path = str(db_path)
+    # Keep store freshness checks isolated from a local ./data/vectorstore.
+    config.vector_store.path = str(tmp_path / "vectorstore")
     monkeypatch.setattr(server_main, "_config", config)
     monkeypatch.setattr(
         server_main,

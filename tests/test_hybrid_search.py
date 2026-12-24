@@ -68,6 +68,58 @@ def test_hybrid_mode_returns_results_with_provenance(fixture_searcher):
         assert "semantic" in r.sources or "bm25" in r.sources
 
 
+def test_hybrid_ignores_stopword_only_bm25_matches():
+    chunks = [
+        Chunk(
+            text="Pflanze: Winterapfel Idared | Ort: Nordseite (Küche)",
+            chunk_id="apple",
+            module="Garten",
+            component="allgemein",
+            version="latest",
+            page_id="Garten:pages:Pflanzgeschichte",
+        ),
+        Chunk(
+            text="Unsere IT Dokumentation und Anleitungen",
+            chunk_id="it",
+            module="ROOT",
+            component="IT",
+            version="latest",
+            page_id="ROOT:pages:index",
+        ),
+        Chunk(
+            text="Heizung wird nicht richtig warm",
+            chunk_id="heating",
+            module="ROOT",
+            component="Wohnung",
+            version="latest",
+            page_id="ROOT:pages:heizung",
+        ),
+        Chunk(
+            text="Fahrten mit dem PKW nach London",
+            chunk_id="travel",
+            module="ROOT",
+            component="Urlaub",
+            version="latest",
+            page_id="ROOT:pages:london",
+        ),
+    ]
+    hs = HybridSearcher()
+    hs.add_chunks(chunks, [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5], [0.25, 0.75]])
+
+    for question in (
+        "Wo sind unsere Apfelbäume?",
+        "Seit wann haben wir unsere Apfelbäume?",
+    ):
+        hybrid_results = hs.search(
+            query=question, query_embedding=[1.0, 0.0], k=2, mode="hybrid"
+        )
+        assert all("bm25" not in r.sources for r in hybrid_results)
+
+        bm25_results = hs.search(query=question, k=2, mode="bm25")
+        assert bm25_results[0].chunk.chunk_id == "apple"
+        assert bm25_results[0].score > 0
+
+
 def test_invalid_retrieval_mode_raises():
     hs = HybridSearcher()
     with pytest.raises(ValueError, match="Invalid retrieval mode"):
