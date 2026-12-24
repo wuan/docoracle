@@ -768,7 +768,7 @@ def test_ui_renders_clickable_citation_details(client: TestClient):
     body = client.get("/ui").text
     assert "citation_details" in body
     assert 'target="_blank" rel="noopener noreferrer"' in body
-    assert 'a.citation-chip:hover' in body
+    assert "a.citation-chip:hover" in body
 
 
 def test_ui_returns_404_fallback_when_file_missing(client: TestClient, monkeypatch):

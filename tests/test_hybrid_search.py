@@ -110,9 +110,7 @@ def test_hybrid_ignores_stopword_only_bm25_matches():
         "Wo sind unsere Apfelbäume?",
         "Seit wann haben wir unsere Apfelbäume?",
     ):
-        hybrid_results = hs.search(
-            query=question, query_embedding=[1.0, 0.0], k=2, mode="hybrid"
-        )
+        hybrid_results = hs.search(query=question, query_embedding=[1.0, 0.0], k=2, mode="hybrid")
         assert all("bm25" not in r.sources for r in hybrid_results)
 
         bm25_results = hs.search(query=question, k=2, mode="bm25")
