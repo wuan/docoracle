@@ -80,18 +80,19 @@ def _get_pydantic_config(config_path: str) -> Config:
 @click.pass_context
 def cli(ctx: click.Context, config: str, debug: bool) -> None:
     """DocOracle CLI tool."""
+    import logging
+
     ctx.ensure_object(dict)  # type: ignore[arg-type]
     ctx.obj["config"] = config  # type: ignore[arg-type]
     ctx.obj["debug"] = debug  # type: ignore[arg-type]
 
+    logging.basicConfig(
+        level=logging.DEBUG if debug else logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+
     if debug:
         import http.client
-        import logging
-
-        # Configure root logger to DEBUG level
-        logging.basicConfig(
-            level=logging.DEBUG, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-        )
 
         # Enable HTTP connection debugging
         http.client.HTTPConnection.debuglevel = 1

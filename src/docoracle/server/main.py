@@ -34,6 +34,10 @@ from docoracle.core.usage import (
 # Load environment variables from .env file
 load_dotenv()
 
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+
 logger = logging.getLogger("server.main")
 
 DEFAULT_CONFIG_PATH = "config.yaml"
