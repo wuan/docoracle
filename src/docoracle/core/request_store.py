@@ -18,7 +18,7 @@ from .usage import UsageCollector, UsageSummary
 
 logger = logging.getLogger("core.request_store")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS requests (
   model TEXT,
   retrieval_mode TEXT,
   request_text TEXT,
+  trace_id TEXT,
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   cache_read_tokens INTEGER NOT NULL DEFAULT 0,
@@ -60,6 +61,7 @@ _ITEM_COLUMNS = (
     "model",
     "retrieval_mode",
     "request_text",
+    "trace_id",
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
@@ -91,6 +93,7 @@ class RequestStore:
         model: str | None = None,
         retrieval_mode: str | None = None,
         request_text: str | None = None,
+        trace_id: str | None = None,
         collector: UsageCollector | None = None,
         usage: UsageSummary | None = None,
         details: dict[str, Any] | None = None,
@@ -114,6 +117,7 @@ class RequestStore:
                 model=model,
                 retrieval_mode=retrieval_mode,
                 request_text=request_text,
+                trace_id=trace_id,
                 summary=summary,
                 breakdown=breakdown,
                 details=details or {},
@@ -142,6 +146,7 @@ class RequestStore:
         model: str | None,
         retrieval_mode: str | None,
         request_text: str | None,
+        trace_id: str | None,
         summary: UsageSummary,
         breakdown: list[dict[str, Any]],
         details: dict[str, Any],
@@ -153,13 +158,13 @@ class RequestStore:
                 """
                 INSERT INTO requests (
                   created_at, kind, source, status, error, duration_ms,
-                  backend, model, retrieval_mode, request_text,
+                  backend, model, retrieval_mode, request_text, trace_id,
                   input_tokens, output_tokens, cache_read_tokens,
                   cache_write_tokens, embedding_tokens, requests_count,
                   tool_calls, cost_usd, usage_json, details_json
                 ) VALUES (
                   ?, ?, ?, ?, ?, ?,
-                  ?, ?, ?, ?,
+                  ?, ?, ?, ?, ?,
                   ?, ?, ?,
                   ?, ?, ?,
                   ?, ?, ?, ?
@@ -176,6 +181,7 @@ class RequestStore:
                     model,
                     retrieval_mode,
                     request_text,
+                    trace_id,
                     summary.input_tokens,
                     summary.output_tokens,
                     summary.cache_read_tokens,
@@ -286,6 +292,7 @@ class RequestStore:
             "model": row["model"],
             "retrieval_mode": row["retrieval_mode"],
             "request_text": row["request_text"],
+            "trace_id": row["trace_id"],
             "input_tokens": row["input_tokens"],
             "output_tokens": row["output_tokens"],
             "cache_read_tokens": row["cache_read_tokens"],
@@ -309,6 +316,15 @@ class RequestStore:
         if version >= SCHEMA_VERSION:
             return
         conn.execute("PRAGMA journal_mode = WAL")
-        conn.executescript(SCHEMA_SQL)
+        if version == 0:
+            conn.executescript(SCHEMA_SQL)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(requests)")}
+        if "trace_id" not in columns:
+            try:
+                conn.execute("ALTER TABLE requests ADD COLUMN trace_id TEXT")
+            except sqlite3.OperationalError:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(requests)")}
+                if "trace_id" not in columns:
+                    raise
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()

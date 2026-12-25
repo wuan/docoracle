@@ -61,7 +61,7 @@ def test_schema_is_created_lazily_with_user_version_and_wal(tmp_path: Path) -> N
     finally:
         conn.close()
 
-    assert version == 1
+    assert version == 2
     assert journal_mode.lower() == "wal"
     assert {
         "created_at",
@@ -74,6 +74,7 @@ def test_schema_is_created_lazily_with_user_version_and_wal(tmp_path: Path) -> N
         "model",
         "retrieval_mode",
         "request_text",
+        "trace_id",
         "input_tokens",
         "output_tokens",
         "cache_read_tokens",
@@ -324,6 +325,7 @@ def test_list_requests_returns_item_shape_and_preserves_null_cost(tmp_path: Path
         "model",
         "retrieval_mode",
         "request_text",
+        "trace_id",
         "input_tokens",
         "output_tokens",
         "cache_read_tokens",
@@ -336,6 +338,7 @@ def test_list_requests_returns_item_shape_and_preserves_null_cost(tmp_path: Path
         "details",
     }
     assert ask["kind"] == "ask"
+    assert ask["trace_id"] is None
     assert ask["source"] == "http"
     assert ask["status"] == "ok"
     assert ask["error"] is None
@@ -358,6 +361,118 @@ def test_list_requests_returns_item_shape_and_preserves_null_cost(tmp_path: Path
     assert no_pricing["cost_usd"] is None
     assert no_pricing["usage"] == []
     assert no_pricing["details"] == {}
+    assert no_pricing["trace_id"] is None
+
+
+def test_v1_database_migrates_to_v2_preserving_rows_and_null_trace_ids(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE requests (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              created_at TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              source TEXT NOT NULL,
+              status TEXT NOT NULL,
+              error TEXT,
+              duration_ms REAL,
+              backend TEXT,
+              model TEXT,
+              retrieval_mode TEXT,
+              request_text TEXT,
+              input_tokens INTEGER NOT NULL DEFAULT 0,
+              output_tokens INTEGER NOT NULL DEFAULT 0,
+              cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+              cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+              embedding_tokens INTEGER NOT NULL DEFAULT 0,
+              requests_count INTEGER NOT NULL DEFAULT 0,
+              tool_calls INTEGER NOT NULL DEFAULT 0,
+              cost_usd REAL,
+              usage_json TEXT NOT NULL DEFAULT '[]',
+              details_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX idx_requests_created_at ON requests(created_at);
+            CREATE INDEX idx_requests_kind ON requests(kind);
+            INSERT INTO requests (
+              created_at, kind, source, status, request_text, input_tokens
+            ) VALUES (
+              '2026-01-01T00:00:00+00:00', 'ask', 'cli', 'ok', 'old question', 7
+            );
+            PRAGMA user_version = 1;
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = RequestStore(db_path)
+    assert store.record(
+        kind="search",
+        source="http",
+        request_text="new query",
+        trace_id="a" * 32,
+    )
+    assert store.record(kind="ask", source="http", request_text="idempotent retry")
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(requests)")}
+    finally:
+        conn.close()
+    assert version == 2
+    assert "trace_id" in columns
+
+    items, total = store.list_requests()
+    assert total == 3
+    old, search, retry = items[2], items[1], items[0]
+    assert old["request_text"] == "old question"
+    assert old["input_tokens"] == 7
+    assert old["trace_id"] is None
+    assert search["request_text"] == "new query"
+    assert search["trace_id"] == "a" * 32
+    assert retry["trace_id"] is None
+
+
+def test_record_and_list_trace_id_for_success_and_error_rows(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    store = RequestStore(db_path)
+    success_trace = "1" * 32
+    error_trace = "2" * 32
+
+    assert store.record(
+        kind="ask",
+        source="http",
+        request_text="ok question",
+        trace_id=success_trace,
+    )
+    assert store.record(
+        kind="ask",
+        source="http",
+        status="error",
+        error="RuntimeError: boom",
+        request_text="bad question",
+        trace_id=error_trace,
+    )
+    assert store.record(kind="search", source="cli", request_text="no trace")
+
+    items, total = store.list_requests()
+    assert total == 3
+    by_text = {item["request_text"]: item for item in items}
+    assert by_text["ok question"]["trace_id"] == success_trace
+    assert by_text["ok question"]["status"] == "ok"
+    assert by_text["bad question"]["trace_id"] == error_trace
+    assert by_text["bad question"]["status"] == "error"
+    assert by_text["no trace"]["trace_id"] is None
+
+    rows = _rows(db_path)
+    assert {row["request_text"]: row["trace_id"] for row in rows} == {
+        "ok question": success_trace,
+        "bad question": error_trace,
+        "no trace": None,
+    }
 
 
 def test_list_requests_falls_back_on_malformed_json_columns(tmp_path: Path) -> None:

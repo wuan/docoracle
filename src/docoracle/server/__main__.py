@@ -29,6 +29,9 @@ def main():
         logging.basicConfig(
             level=logging.DEBUG, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
         )
+        from docoracle.core.tracing import configure_log_trace_context
+
+        configure_log_trace_context()
         http.client.HTTPConnection.debuglevel = 1
         logging.getLogger("requests").setLevel(logging.DEBUG)
         logging.getLogger("urllib3").setLevel(logging.DEBUG)

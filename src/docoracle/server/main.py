@@ -26,7 +26,13 @@ from docoracle.core.ingestion import IngestionError, NoDocumentsError
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
 from docoracle.core.request_store import RequestStore
-from docoracle.core.tracing import configure_tracing, shutdown_tracing
+from docoracle.core.tracing import (
+    TraceContext,
+    configure_log_trace_context,
+    configure_tracing,
+    request_trace,
+    shutdown_tracing,
+)
 from docoracle.core.usage import (
     UsageCollector,
     UsageSummary,
@@ -39,6 +45,7 @@ load_dotenv()
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
+configure_log_trace_context()
 
 logger = logging.getLogger("server.main")
 
@@ -356,14 +363,39 @@ app = FastAPI(
     description="Answer questions about documentation",
     version="0.2.0",
     lifespan=lifespan,
+    # Request spans are owned by DocOracle's tracing helper; FastAPI's native
+    # telemetry would add unrelated per-request spans and wrap our spans.
+    telemetry={"tracing": False, "metrics": False, "logs": False},
 )
+
+
+def _retain_request_trace(request: Request | None, trace: TraceContext) -> None:
+    if request is None:
+        return
+    request.state.trace_id = trace.trace_id
+    request.state.span_id = trace.span_id
+
+
+def _request_trace_extra(request: Request) -> dict[str, str]:
+    trace_id = getattr(request.state, "trace_id", None)
+    if trace_id is None:
+        return {}
+    span_id = getattr(request.state, "span_id", None)
+    extra = {"trace_id": trace_id}
+    if span_id is not None:
+        extra["span_id"] = span_id
+    return extra
 
 
 @app.exception_handler(AgentLimitError)
 async def _agent_limit_exception_handler(request: Request, exc: AgentLimitError):
     """Return a clear response when an agent run exceeds its configured limits."""
     logger.error(
-        "Agent run limit exceeded serving %s %s: %s", request.method, request.url.path, exc
+        "Agent run limit exceeded serving %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+        extra=_request_trace_extra(request),
     )
     return JSONResponse(
         status_code=500,
@@ -378,7 +410,12 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
     Ensures we always see *why* a request 500'd instead of just the bare
     "Internal Server Error" line in the access log.
     """
-    logger.exception("Unhandled exception serving %s %s", request.method, request.url.path)
+    logger.exception(
+        "Unhandled exception serving %s %s",
+        request.method,
+        request.url.path,
+        extra=_request_trace_extra(request),
+    )
     return JSONResponse(
         status_code=500,
         content={"detail": f"{type(exc).__name__}: {exc}"},
@@ -429,6 +466,7 @@ def _record_success(
     collector: UsageCollector,
     details: dict[str, Any],
     result_usage: Any = None,
+    trace_id: str | None = None,
 ) -> None:
     summary: UsageSummary | None = None
     if not collector.entries and isinstance(result_usage, dict):
@@ -442,6 +480,7 @@ def _record_success(
         model=model,
         retrieval_mode=retrieval_mode,
         request_text=request_text,
+        trace_id=trace_id,
         collector=collector if summary is None else None,
         usage=summary,
         details=details,
@@ -460,6 +499,7 @@ def _record_error(
     collector: UsageCollector,
     details: dict[str, Any],
     error: str,
+    trace_id: str | None = None,
 ) -> None:
     RequestStore(config.request_log.path).record(
         kind=kind,
@@ -471,6 +511,7 @@ def _record_error(
         model=model,
         retrieval_mode=retrieval_mode,
         request_text=request_text,
+        trace_id=trace_id,
         collector=collector,
         details=details,
     )
@@ -543,7 +584,10 @@ async def get_history(
         404: {"description": "No documents found"},
     },
 )
-async def ingest(request: IngestRequest) -> IngestResponse:
+async def ingest(
+    request: IngestRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+) -> IngestResponse:
     """Synchronize the hybrid store with the current AsciiDoc modules."""
     config = _get_config()
 
@@ -551,299 +595,317 @@ async def ingest(request: IngestRequest) -> IngestResponse:
     overlap: int = request.overlap or config.embedding.chunk_overlap
     store_path = Path(config.vector_store.path)
 
-    state = await _get_state()
-    searcher = state.searcher
-    loader = AntoraLoader(request.antora_root)
-    llm_client: StructuredLLMClient | None = None
-    collector = UsageCollector()
-    details: dict[str, Any] = {
-        "antora_root": request.antora_root,
-        "chunk_size": chunk_size,
-        "overlap": overlap,
-        "force": request.force,
-    }
-    start = time.perf_counter()
-
-    def _embed(texts: list[str]) -> list[list[float]]:
-        nonlocal llm_client
-        if llm_client is None:
-            llm_client = StructuredLLMClient()
-        return llm_client.embed_batch(texts, batch_size=32, collector=collector)
-
-    try:
-        result = ingest_store(
-            loader=loader,
-            store_dir=store_path,
-            searcher=searcher,
-            embed_fn=_embed,
-            model=config.embedding.model,
-            chunk_size=chunk_size,
-            overlap=overlap,
-            force=request.force,
-        )
-    except NoDocumentsError as e:
-        _record_error(
-            config=config,
-            kind="ingest",
-            duration_ms=(time.perf_counter() - start) * 1000,
-            backend=None,
-            model=config.embedding.model,
-            retrieval_mode=None,
-            request_text=None,
-            collector=collector,
-            details=details,
-            error=_error_text(e),
-        )
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    except IngestionError as e:
-        _record_error(
-            config=config,
-            kind="ingest",
-            duration_ms=(time.perf_counter() - start) * 1000,
-            backend=None,
-            model=config.embedding.model,
-            retrieval_mode=None,
-            request_text=None,
-            collector=collector,
-            details=details,
-            error=_error_text(e),
-        )
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        _record_error(
-            config=config,
-            kind="ingest",
-            duration_ms=(time.perf_counter() - start) * 1000,
-            backend=None,
-            model=config.embedding.model,
-            retrieval_mode=None,
-            request_text=None,
-            collector=collector,
-            details=details,
-            error=_error_text(e),
-        )
-        raise
-
-    duration_ms = (time.perf_counter() - start) * 1000
-    try:
-        marker_id = read_store_version(store_path)
-    except Exception:
-        logger.exception("Failed to read store version marker after ingest at %s", store_path)
-    else:
-        await _update_state_marker(searcher, marker_id)
-    details.update(
-        {
-            "added": result.added,
-            "changed": result.changed,
-            "removed": result.removed,
-            "embedded": result.embedded,
-            "total_chunks": result.total_chunks,
+    with request_trace("ingest", "http") as trace:
+        _retain_request_trace(http_request, trace)
+        state = await _get_state()
+        searcher = state.searcher
+        loader = AntoraLoader(request.antora_root)
+        llm_client: StructuredLLMClient | None = None
+        collector = UsageCollector()
+        details: dict[str, Any] = {
+            "antora_root": request.antora_root,
+            "chunk_size": chunk_size,
+            "overlap": overlap,
+            "force": request.force,
         }
-    )
-    _record_success(
-        config=config,
-        kind="ingest",
-        duration_ms=duration_ms,
-        backend=None,
-        model=config.embedding.model,
-        retrieval_mode=None,
-        request_text=None,
-        collector=collector,
-        details=details,
-    )
+        start = time.perf_counter()
 
-    return IngestResponse(
-        status="success",
-        chunks_added=result.added,
-        chunks_changed=result.changed,
-        chunks_removed=result.removed,
-        chunks_embedded=result.embedded,
-        total_chunks=result.total_chunks,
-        message=(
-            f"Synchronized {result.documents_loaded} documents, "
-            f"{result.total_chunks} chunks (added {result.added}, "
-            f"changed {result.changed}, removed {result.removed}, "
-            f"embedded {result.embedded})"
-        ),
-        usage=_usage_info(collector),
-    )
+        def _embed(texts: list[str]) -> list[list[float]]:
+            nonlocal llm_client
+            if llm_client is None:
+                llm_client = StructuredLLMClient()
+            return llm_client.embed_batch(texts, batch_size=32, collector=collector)
+
+        try:
+            result = ingest_store(
+                loader=loader,
+                store_dir=store_path,
+                searcher=searcher,
+                embed_fn=_embed,
+                model=config.embedding.model,
+                chunk_size=chunk_size,
+                overlap=overlap,
+                force=request.force,
+            )
+        except NoDocumentsError as e:
+            trace.mark_error(e)
+            _record_error(
+                config=config,
+                kind="ingest",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=None,
+                model=config.embedding.model,
+                retrieval_mode=None,
+                request_text=None,
+                collector=collector,
+                details=details,
+                error=_error_text(e),
+                trace_id=trace.trace_id,
+            )
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        except IngestionError as e:
+            trace.mark_error(e)
+            _record_error(
+                config=config,
+                kind="ingest",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=None,
+                model=config.embedding.model,
+                retrieval_mode=None,
+                request_text=None,
+                collector=collector,
+                details=details,
+                error=_error_text(e),
+                trace_id=trace.trace_id,
+            )
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:
+            _record_error(
+                config=config,
+                kind="ingest",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=None,
+                model=config.embedding.model,
+                retrieval_mode=None,
+                request_text=None,
+                collector=collector,
+                details=details,
+                error=_error_text(e),
+                trace_id=trace.trace_id,
+            )
+            raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+        try:
+            marker_id = read_store_version(store_path)
+        except Exception:
+            logger.exception("Failed to read store version marker after ingest at %s", store_path)
+        else:
+            await _update_state_marker(searcher, marker_id)
+        details.update(
+            {
+                "added": result.added,
+                "changed": result.changed,
+                "removed": result.removed,
+                "embedded": result.embedded,
+                "total_chunks": result.total_chunks,
+            }
+        )
+        _record_success(
+            config=config,
+            kind="ingest",
+            duration_ms=duration_ms,
+            backend=None,
+            model=config.embedding.model,
+            retrieval_mode=None,
+            request_text=None,
+            collector=collector,
+            details=details,
+            trace_id=trace.trace_id,
+        )
+
+        return IngestResponse(
+            status="success",
+            chunks_added=result.added,
+            chunks_changed=result.changed,
+            chunks_removed=result.removed,
+            chunks_embedded=result.embedded,
+            total_chunks=result.total_chunks,
+            message=(
+                f"Synchronized {result.documents_loaded} documents, "
+                f"{result.total_chunks} chunks (added {result.added}, "
+                f"changed {result.changed}, removed {result.removed}, "
+                f"embedded {result.embedded})"
+            ),
+            usage=_usage_info(collector),
+        )
 
 
 @app.post("/ask", responses={422: {"description": "Invalid retrieval mode"}})
-async def ask(request: AskRequest):
+async def ask(request: AskRequest, http_request: Request = None):  # type: ignore[assignment]
     """Answer a question about the documentation."""
     retrieval = request.retrieval
     if retrieval is not None and retrieval not in VALID_MODES:
         raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
     config = _get_config()
-    state = await _get_state()
-    backend = state.backend
-    collector = UsageCollector()
-    details: dict[str, Any] = {
-        "module": request.module,
-        "component": request.component,
-        "version": request.version,
-        "k": request.k,
-        "show_sources": request.show_sources,
-        "show_context": request.show_context,
-    }
-    start = time.perf_counter()
+    with request_trace("ask", "http") as trace:
+        _retain_request_trace(http_request, trace)
+        state = await _get_state()
+        backend = state.backend
+        collector = UsageCollector()
+        details: dict[str, Any] = {
+            "module": request.module,
+            "component": request.component,
+            "version": request.version,
+            "k": request.k,
+            "show_sources": request.show_sources,
+            "show_context": request.show_context,
+        }
+        start = time.perf_counter()
 
-    # Must use the async path: this handler runs on FastAPI's event loop, and
-    # the sync backend path uses pydantic-ai's sync wrappers, which raise
-    # ``RuntimeError: This event loop is already running.`` when invoked from
-    # async code.
-    try:
-        result = await backend.ask_detailed_async(
-            question=request.question,
-            module=request.module,
-            component=request.component,
-            version=request.version,
-            k=request.k,
-            retrieval=retrieval,
-            collector=collector,
-        )
-    except Exception as exc:
-        _record_error(
+        # Must use the async path: this handler runs on FastAPI's event loop, and
+        # the sync backend path uses pydantic-ai's sync wrappers, which raise
+        # ``RuntimeError: This event loop is already running.`` when invoked from
+        # async code.
+        try:
+            result = await backend.ask_detailed_async(
+                question=request.question,
+                module=request.module,
+                component=request.component,
+                version=request.version,
+                k=request.k,
+                retrieval=retrieval,
+                collector=collector,
+            )
+        except Exception as exc:
+            _record_error(
+                config=config,
+                kind="ask",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=config.docoracle.backend,
+                model=config.generation.model,
+                retrieval_mode=retrieval or config.retrieval.mode,
+                request_text=request.question,
+                collector=collector,
+                details=details,
+                error=_error_text(exc),
+                trace_id=trace.trace_id,
+            )
+            raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+        source_details: list[SourceLink] = []
+        for chunk in result.get("chunk_details", []):
+            source_details.append(
+                SourceLink(
+                    link=chunk["link"],
+                    url=chunk.get("url"),
+                    module=chunk["module"],
+                    component=chunk.get("component", "unknown"),
+                    breadcrumb=chunk.get("breadcrumb"),
+                    section_title=chunk.get("section_title"),
+                    citation_label=chunk.get("citation_label"),
+                    text_preview=chunk["text"][:200] + "..."
+                    if len(chunk["text"]) > 200
+                    else chunk["text"],
+                    sources=chunk.get("sources", {}),
+                )
+            )
+
+        retrieval_mode = result.get("retrieval_mode", "hybrid")
+        details["retrieved_count"] = result.get("retrieved_count", 0)
+        _record_success(
             config=config,
             kind="ask",
-            duration_ms=(time.perf_counter() - start) * 1000,
+            duration_ms=duration_ms,
             backend=config.docoracle.backend,
             model=config.generation.model,
-            retrieval_mode=retrieval or config.retrieval.mode,
+            retrieval_mode=retrieval_mode,
             request_text=request.question,
             collector=collector,
             details=details,
-            error=_error_text(exc),
-        )
-        raise
-
-    duration_ms = (time.perf_counter() - start) * 1000
-    source_details: list[SourceLink] = []
-    for chunk in result.get("chunk_details", []):
-        source_details.append(
-            SourceLink(
-                link=chunk["link"],
-                url=chunk.get("url"),
-                module=chunk["module"],
-                component=chunk.get("component", "unknown"),
-                breadcrumb=chunk.get("breadcrumb"),
-                section_title=chunk.get("section_title"),
-                citation_label=chunk.get("citation_label"),
-                text_preview=chunk["text"][:200] + "..."
-                if len(chunk["text"]) > 200
-                else chunk["text"],
-                sources=chunk.get("sources", {}),
-            )
+            result_usage=result.get("usage"),
+            trace_id=trace.trace_id,
         )
 
-    retrieval_mode = result.get("retrieval_mode", "hybrid")
-    details["retrieved_count"] = result.get("retrieved_count", 0)
-    _record_success(
-        config=config,
-        kind="ask",
-        duration_ms=duration_ms,
-        backend=config.docoracle.backend,
-        model=config.generation.model,
-        retrieval_mode=retrieval_mode,
-        request_text=request.question,
-        collector=collector,
-        details=details,
-        result_usage=result.get("usage"),
-    )
-
-    return AskResponse(
-        question=result["question"],
-        answer=result["answer"],
-        confidence=result.get("confidence"),
-        citations=result.get("citations", []),
-        citation_details=result.get("citation_details", []),
-        reasoning=result.get("reasoning"),
-        sources=result.get("sources", []),
-        source_details=source_details,
-        retrieved_count=result.get("retrieved_count", 0),
-        retrieval_mode=retrieval_mode,
-        usage=_usage_info(result.get("usage") if result.get("usage") is not None else collector),
-    )
+        return AskResponse(
+            question=result["question"],
+            answer=result["answer"],
+            confidence=result.get("confidence"),
+            citations=result.get("citations", []),
+            citation_details=result.get("citation_details", []),
+            reasoning=result.get("reasoning"),
+            sources=result.get("sources", []),
+            source_details=source_details,
+            retrieved_count=result.get("retrieved_count", 0),
+            retrieval_mode=retrieval_mode,
+            usage=_usage_info(
+                result.get("usage") if result.get("usage") is not None else collector
+            ),
+        )
 
 
 @app.post("/search", responses={422: {"description": "Invalid retrieval mode"}})
-async def search(request: SearchRequest):
+async def search(request: SearchRequest, http_request: Request = None):  # type: ignore[assignment]
     """Search for similar documentation chunks."""
     retrieval = request.retrieval
     if retrieval is not None and retrieval not in VALID_MODES:
         raise HTTPException(status_code=422, detail=_invalid_retrieval_detail(retrieval))
     config = _get_config()
-    state = await _get_state()
-    backend = state.backend
-    collector = UsageCollector()
-    details: dict[str, Any] = {
-        "k": request.k,
-        "module": request.module,
-        "retrieval": retrieval,
-    }
+    with request_trace("search", "http") as trace:
+        _retain_request_trace(http_request, trace)
+        state = await _get_state()
+        backend = state.backend
+        collector = UsageCollector()
+        details: dict[str, Any] = {
+            "k": request.k,
+            "module": request.module,
+            "retrieval": retrieval,
+        }
 
-    if retrieval:
-        backend.default_mode = retrieval
+        if retrieval:
+            backend.default_mode = retrieval
 
-    filters = {}
-    if request.module:
-        filters["module"] = request.module
+        filters = {}
+        if request.module:
+            filters["module"] = request.module
 
-    start = time.perf_counter()
-    try:
-        results = backend.get_related_chunks(
-            request.text,
-            k=request.k,
-            collector=collector,
-            **filters,
-        )
-    except Exception as exc:
-        _record_error(
+        start = time.perf_counter()
+        try:
+            results = backend.get_related_chunks(
+                request.text,
+                k=request.k,
+                collector=collector,
+                **filters,
+            )
+        except Exception as exc:
+            _record_error(
+                config=config,
+                kind="search",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=config.docoracle.backend,
+                model=config.embedding.model,
+                retrieval_mode=retrieval or getattr(backend, "default_mode", None),
+                request_text=request.text,
+                collector=collector,
+                details=details,
+                error=_error_text(exc),
+                trace_id=trace.trace_id,
+            )
+            raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+        details["result_count"] = len(results)
+        retrieval_mode = retrieval or getattr(backend, "default_mode", None)
+        _record_success(
             config=config,
             kind="search",
-            duration_ms=(time.perf_counter() - start) * 1000,
+            duration_ms=duration_ms,
             backend=config.docoracle.backend,
             model=config.embedding.model,
-            retrieval_mode=retrieval or getattr(backend, "default_mode", None),
+            retrieval_mode=retrieval_mode,
             request_text=request.text,
             collector=collector,
             details=details,
-            error=_error_text(exc),
+            trace_id=trace.trace_id,
         )
-        raise
 
-    duration_ms = (time.perf_counter() - start) * 1000
-    details["result_count"] = len(results)
-    retrieval_mode = retrieval or getattr(backend, "default_mode", None)
-    _record_success(
-        config=config,
-        kind="search",
-        duration_ms=duration_ms,
-        backend=config.docoracle.backend,
-        model=config.embedding.model,
-        retrieval_mode=retrieval_mode,
-        request_text=request.text,
-        collector=collector,
-        details=details,
-    )
-
-    search_results = [
-        SearchResult(
-            text=scored.chunk.text[:500] + "..."
-            if len(scored.chunk.text) > 500
-            else scored.chunk.text,
-            module=scored.chunk.module,
-            page_id=scored.chunk.page_id,
-            section_id=scored.chunk.section_id,
-            section_title=scored.chunk.section_title,
-            link=scored.chunk.get_link(),
-            score=scored.score,
-            sources=scored.sources,
-        )
-        for scored in results
-    ]
-    return SearchResponse(results=search_results, usage=_usage_info(collector))
+        search_results = [
+            SearchResult(
+                text=scored.chunk.text[:500] + "..."
+                if len(scored.chunk.text) > 500
+                else scored.chunk.text,
+                module=scored.chunk.module,
+                page_id=scored.chunk.page_id,
+                section_id=scored.chunk.section_id,
+                section_title=scored.chunk.section_title,
+                link=scored.chunk.get_link(),
+                score=scored.score,
+                sources=scored.sources,
+            )
+            for scored in results
+        ]
+        return SearchResponse(results=search_results, usage=_usage_info(collector))
 
 
 # Mount static files for frontend

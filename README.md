@@ -264,8 +264,9 @@ Features:
 - See token usage and cost in each answer's result metadata (unknown pricing is shown as `unknown`)
 - Server-backed History browser (`GET /history`) with timestamp, kind, source,
   status, request text, duration, token/cost usage, kind filters, debounced text
-  search, "Load more" pagination, and expandable row details; clicking an `ask`
-  row re-runs the question, while clicking a `search` row prefills the input
+  search, "Load more" pagination, and expandable row details (including a
+  copyable `Trace ID` when the request was traced); clicking an `ask` row
+  re-runs the question, while clicking a `search` row prefills the input
 - Responsive design
 
 #### UI Screenshot Description
@@ -460,19 +461,27 @@ request_log:
 The request log stores one row per ask/search/ingest request from the HTTP
 server (`source: http`) or CLI (`source: cli`), including UTC timestamp,
 duration, backend/model, retrieval mode, options/counts, token and cost
-columns, a per-call usage breakdown JSON, status/error, and the request text
-(question or search text; ingest stores options only). Generated answers,
-reasoning, citations, and retrieved chunk text are never stored. Recording is
-best-effort: write failures are logged and never fail the request. The schema
-is created lazily with `PRAGMA user_version = 1`, WAL mode, and a busy timeout
-for concurrent CLI/server writers.
+columns, a per-call usage breakdown JSON, status/error, the request text
+(question or search text; ingest stores options only), and a nullable
+`trace_id` for correlating the row with an exported OpenTelemetry trace.
+Generated answers, reasoning, citations, and retrieved chunk text are never
+stored. Recording is best-effort: write failures are logged and never fail the
+request. The schema is created lazily with `PRAGMA user_version = 2`, WAL mode,
+and a busy timeout for concurrent CLI/server writers. Existing version-1
+databases are upgraded in place with `ALTER TABLE requests ADD COLUMN trace_id
+TEXT`, preserving all existing rows with `trace_id: null`.
+
+`GET /history` items include `trace_id` (or `null` when no sampled trace was
+recorded), and the web UI History expanded row details show the trace id as
+copyable text when present.
 
 ### Tracing Settings
 
-DocOracle can export OpenTelemetry traces for pydantic-ai agent runs, model
-requests, and tool executions (including MCP tools and retrieval/summarization
-LLM calls) over OTLP/HTTP to Grafana Tempo or any OpenTelemetry collector.
-Tracing is opt-in and disabled by default:
+DocOracle can export OpenTelemetry traces for recorded ask, search, and ingest
+requests, pydantic-ai agent runs, model requests, and tool executions
+(including MCP tools and retrieval/summarization LLM calls) over OTLP/HTTP to
+Grafana Tempo or any OpenTelemetry collector. Tracing is opt-in and disabled
+by default:
 
 ```yaml
 tracing:
@@ -495,6 +504,20 @@ tracing:
 - `sample_ratio` samples whole traces (`ParentBased(TraceIdRatioBased)`), so a
   sampled trace keeps all of its parent/child spans together; `1.0` exports
   every trace.
+- Each recorded ask, search, and ingest request from the HTTP server or CLI is
+  wrapped in a request-level span that is the parent of the request's model
+  and tool spans. Requests with no model calls (for example BM25 search or a
+  fully cached ingest) still emit a request span. Failed requests mark the span
+  with error status; with `include_content: false` only the exception type is
+  recorded, not the exception message.
+- When the request trace is sampled, its 32-hex-character `trace_id` is stored
+  on the request-log row (success and error rows alike) and returned by
+  `GET /history`; the History UI shows it as copyable text in the expanded row
+  details. With tracing disabled or a sampled-out trace, `trace_id` is `null`.
+- While our tracing runtime and a sampled span are active, server and CLI log
+  lines include `trace_id` and `span_id` so logs correlate with the same trace
+  (including exception-handler log lines after the route span unwinds). When
+  tracing is disabled or no span is active, log output is unchanged.
 
 Export is best-effort: with tracing disabled no tracer provider or exporter is
 created and no network activity occurs; with tracing enabled the exporter uses

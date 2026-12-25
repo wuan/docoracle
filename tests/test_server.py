@@ -918,6 +918,7 @@ def test_history_ask_item_contains_only_stored_fields_without_answer_content(
         "model",
         "retrieval_mode",
         "request_text",
+        "trace_id",
         "input_tokens",
         "output_tokens",
         "cache_read_tokens",

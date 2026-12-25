@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sqlite3
 from decimal import Decimal
 from importlib.metadata import version
@@ -897,7 +898,14 @@ def test_server_lifespan_configures_exports_and_shuts_down_tracing(
         assert tracing.get_instrumentation_settings() is not None
     assert shutdown_calls == [None]
     assert tracing.get_instrumentation_settings() is None
-    assert [span.name for span in exporter.get_finished_spans()] == ["test.ask"]
+    spans = list(exporter.get_finished_spans())
+    assert {span.name for span in spans} == {"test.ask", "request.ask"}
+    request_span = next(span for span in spans if span.name == "request.ask")
+    ask_span = next(span for span in spans if span.name == "test.ask")
+    assert request_span.parent is None
+    assert ask_span.context.trace_id == request_span.context.trace_id
+    assert ask_span.parent is not None
+    assert ask_span.parent.span_id == request_span.context.span_id
 
 
 class _TracingAskBackend:
@@ -985,7 +993,13 @@ def test_cli_search_tracing_enabled_flushes_pending_spans(
     result = CliRunner().invoke(cli, ["--config", str(config_path), "search", "q"])
     assert result.exit_code == 0, result.output
     assert tracing.get_instrumentation_settings() is None
-    assert [span.name for span in exporter.get_finished_spans()] == ["cli.search"]
+    spans = list(exporter.get_finished_spans())
+    assert {span.name for span in spans} == {"cli.search", "request.search"}
+    request_span = next(span for span in spans if span.name == "request.search")
+    search_span = next(span for span in spans if span.name == "cli.search")
+    assert search_span.context.trace_id == request_span.context.trace_id
+    assert search_span.parent is not None
+    assert search_span.parent.span_id == request_span.context.span_id
 
 
 def test_cli_ask_tracing_enabled_flushes_pending_spans(
@@ -1011,7 +1025,13 @@ def test_cli_ask_tracing_enabled_flushes_pending_spans(
     result = CliRunner().invoke(cli, ["--config", str(config_path), "ask", "What is X?"])
     assert result.exit_code == 0, result.output
     assert tracing.get_instrumentation_settings() is None
-    assert [span.name for span in exporter.get_finished_spans()] == ["cli.ask"]
+    spans = list(exporter.get_finished_spans())
+    assert {span.name for span in spans} == {"cli.ask", "request.ask"}
+    request_span = next(span for span in spans if span.name == "request.ask")
+    ask_span = next(span for span in spans if span.name == "cli.ask")
+    assert ask_span.context.trace_id == request_span.context.trace_id
+    assert ask_span.parent is not None
+    assert ask_span.parent.span_id == request_span.context.span_id
 
 
 def test_cli_tracing_disabled_creates_no_exporter(
@@ -1090,4 +1110,8 @@ def test_request_log_row_is_unchanged_with_tracing_enabled(
 
     disabled_row = run(False)
     enabled_row = run(True)
+    assert disabled_row.pop("trace_id") is None
+    enabled_trace_id = enabled_row.pop("trace_id")
+    assert enabled_trace_id is not None
+    assert re.fullmatch(r"[0-9a-f]{32}", enabled_trace_id)
     assert enabled_row == disabled_row

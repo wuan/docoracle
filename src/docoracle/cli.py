@@ -21,7 +21,11 @@ from docoracle.core.loader import AntoraLoader
 from docoracle.core.models import Chunk, Document
 from docoracle.core.request_store import RequestStore
 from docoracle.core.search_index import ScoredChunk
-from docoracle.core.tracing import tracing_session
+from docoracle.core.tracing import (
+    configure_log_trace_context,
+    request_trace,
+    tracing_session,
+)
 from docoracle.core.usage import UsageCollector, UsageSummary, format_usage, summary_from_dict
 
 # Load environment variables from .env file
@@ -91,6 +95,7 @@ def cli(ctx: click.Context, config: str, debug: bool) -> None:
         level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
+    configure_log_trace_context()
 
     if debug:
         import http.client
@@ -241,76 +246,81 @@ def ingest(
     if searcher.load(store_path):
         click.echo(f"Loaded existing store at {store_path} ({len(searcher)} chunks)")
 
-    llm_client = StructuredLLMClient(config_path)
-    collector = UsageCollector()
-    details: dict[str, Any] = {
-        "antora_root": antora_root,
-        "chunk_size": chunk_size,
-        "overlap": overlap,
-        "force": force,
-    }
-    start = time.perf_counter()
-
-    def _embed(texts: list[str]) -> list[list[float]]:
-        return llm_client.embed_batch(texts, batch_size=32, collector=collector)
-
-    try:
-        result = ingest_store(
-            loader=loader,
-            store_dir=store_path,
-            searcher=searcher,
-            embed_fn=_embed,
-            model=pydantic_config.embedding.model,
-            chunk_size=chunk_size,
-            overlap=overlap,
-            force=force,
-            on_document=_report_document,
-        )
-    except NoDocumentsError as e:
-        RequestStore(pydantic_config.request_log.path).record(
-            kind="ingest",
-            source="cli",
-            status="error",
-            error=f"{type(e).__name__}: {e}",
-            duration_ms=(time.perf_counter() - start) * 1000,
-            model=pydantic_config.embedding.model,
-            collector=collector,
-            details=details,
-        )
-        click.echo(f"Error: {e}")
-        return
-    except Exception as exc:
-        RequestStore(pydantic_config.request_log.path).record(
-            kind="ingest",
-            source="cli",
-            status="error",
-            error=f"{type(exc).__name__}: {exc}",
-            duration_ms=(time.perf_counter() - start) * 1000,
-            model=pydantic_config.embedding.model,
-            collector=collector,
-            details=details,
-        )
-        raise
-
-    duration_ms = (time.perf_counter() - start) * 1000
-    details.update(
-        {
-            "added": result.added,
-            "changed": result.changed,
-            "removed": result.removed,
-            "embedded": result.embedded,
-            "total_chunks": result.total_chunks,
+    with request_trace("ingest", "cli") as trace:
+        llm_client = StructuredLLMClient(config_path)
+        collector = UsageCollector()
+        details: dict[str, Any] = {
+            "antora_root": antora_root,
+            "chunk_size": chunk_size,
+            "overlap": overlap,
+            "force": force,
         }
-    )
-    RequestStore(pydantic_config.request_log.path).record(
-        kind="ingest",
-        source="cli",
-        status="ok",
-        duration_ms=duration_ms,
-        model=pydantic_config.embedding.model,
-        collector=collector,
-        details=details,
-    )
+        start = time.perf_counter()
+
+        def _embed(texts: list[str]) -> list[list[float]]:
+            return llm_client.embed_batch(texts, batch_size=32, collector=collector)
+
+        try:
+            result = ingest_store(
+                loader=loader,
+                store_dir=store_path,
+                searcher=searcher,
+                embed_fn=_embed,
+                model=pydantic_config.embedding.model,
+                chunk_size=chunk_size,
+                overlap=overlap,
+                force=force,
+                on_document=_report_document,
+            )
+        except NoDocumentsError as e:
+            trace.mark_error(e)
+            RequestStore(pydantic_config.request_log.path).record(
+                kind="ingest",
+                source="cli",
+                status="error",
+                error=f"{type(e).__name__}: {e}",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                model=pydantic_config.embedding.model,
+                collector=collector,
+                details=details,
+                trace_id=trace.trace_id,
+            )
+            click.echo(f"Error: {e}")
+            return
+        except Exception as exc:
+            RequestStore(pydantic_config.request_log.path).record(
+                kind="ingest",
+                source="cli",
+                status="error",
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                model=pydantic_config.embedding.model,
+                collector=collector,
+                details=details,
+                trace_id=trace.trace_id,
+            )
+            raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+        details.update(
+            {
+                "added": result.added,
+                "changed": result.changed,
+                "removed": result.removed,
+                "embedded": result.embedded,
+                "total_chunks": result.total_chunks,
+            }
+        )
+        RequestStore(pydantic_config.request_log.path).record(
+            kind="ingest",
+            source="cli",
+            status="ok",
+            duration_ms=duration_ms,
+            model=pydantic_config.embedding.model,
+            collector=collector,
+            details=details,
+            trace_id=trace.trace_id,
+        )
 
     click.echo(f"Loaded {result.documents_loaded} documents")
     _echo_ingest_summary(result, store_path)
@@ -389,44 +399,47 @@ def ask(
             collector=collector,
         )
 
-    start = time.perf_counter()
-    try:
-        result: dict[str, Any] = asyncio.run(_run_with_mcp_lifecycle(pydantic_config, _answer))
-    except Exception as exc:
+    with request_trace("ask", "cli") as trace:
+        start = time.perf_counter()
+        try:
+            result: dict[str, Any] = asyncio.run(_run_with_mcp_lifecycle(pydantic_config, _answer))
+        except Exception as exc:
+            RequestStore(pydantic_config.request_log.path).record(
+                kind="ask",
+                source="cli",
+                status="error",
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=pydantic_config.docoracle.backend,
+                model=pydantic_config.generation.model,
+                retrieval_mode=retrieval or pydantic_config.retrieval.mode,
+                request_text=question,
+                collector=collector,
+                details=details,
+                trace_id=trace.trace_id,
+            )
+            raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+        retrieval_mode = result.get("retrieval_mode", pydantic_config.retrieval.mode)
+        details["retrieved_count"] = result.get("retrieved_count", 0)
+        summary: UsageSummary | None = None
+        if not collector.entries and isinstance(result.get("usage"), dict):
+            summary = summary_from_dict(result["usage"])
         RequestStore(pydantic_config.request_log.path).record(
             kind="ask",
             source="cli",
-            status="error",
-            error=f"{type(exc).__name__}: {exc}",
-            duration_ms=(time.perf_counter() - start) * 1000,
+            status="ok",
+            duration_ms=duration_ms,
             backend=pydantic_config.docoracle.backend,
             model=pydantic_config.generation.model,
-            retrieval_mode=retrieval or pydantic_config.retrieval.mode,
+            retrieval_mode=retrieval_mode,
             request_text=question,
-            collector=collector,
+            collector=collector if summary is None else None,
+            usage=summary,
             details=details,
+            trace_id=trace.trace_id,
         )
-        raise
-
-    duration_ms = (time.perf_counter() - start) * 1000
-    retrieval_mode = result.get("retrieval_mode", pydantic_config.retrieval.mode)
-    details["retrieved_count"] = result.get("retrieved_count", 0)
-    summary: UsageSummary | None = None
-    if not collector.entries and isinstance(result.get("usage"), dict):
-        summary = summary_from_dict(result["usage"])
-    RequestStore(pydantic_config.request_log.path).record(
-        kind="ask",
-        source="cli",
-        status="ok",
-        duration_ms=duration_ms,
-        backend=pydantic_config.docoracle.backend,
-        model=pydantic_config.generation.model,
-        retrieval_mode=retrieval_mode,
-        request_text=question,
-        collector=collector if summary is None else None,
-        usage=summary,
-        details=details,
-    )
 
     click.echo(f"\nAnswer:\n{result['answer']}")
     usage_payload: UsageSummary | dict[str, Any] = collector.summary
@@ -509,39 +522,44 @@ def search(
             backend.get_related_chunks, text, k=k, collector=collector, **filters
         )
 
-    start = time.perf_counter()
-    try:
-        results: list[ScoredChunk] = asyncio.run(_run_with_mcp_lifecycle(pydantic_config, _search))
-    except Exception as exc:
+    with request_trace("search", "cli") as trace:
+        start = time.perf_counter()
+        try:
+            results: list[ScoredChunk] = asyncio.run(
+                _run_with_mcp_lifecycle(pydantic_config, _search)
+            )
+        except Exception as exc:
+            RequestStore(pydantic_config.request_log.path).record(
+                kind="search",
+                source="cli",
+                status="error",
+                error=f"{type(exc).__name__}: {exc}",
+                duration_ms=(time.perf_counter() - start) * 1000,
+                backend=pydantic_config.docoracle.backend,
+                model=pydantic_config.embedding.model,
+                retrieval_mode=retrieval or pydantic_config.retrieval.mode,
+                request_text=text,
+                collector=collector,
+                details=details,
+                trace_id=trace.trace_id,
+            )
+            raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+        details["result_count"] = len(results)
         RequestStore(pydantic_config.request_log.path).record(
             kind="search",
             source="cli",
-            status="error",
-            error=f"{type(exc).__name__}: {exc}",
-            duration_ms=(time.perf_counter() - start) * 1000,
+            status="ok",
+            duration_ms=duration_ms,
             backend=pydantic_config.docoracle.backend,
             model=pydantic_config.embedding.model,
             retrieval_mode=retrieval or pydantic_config.retrieval.mode,
             request_text=text,
             collector=collector,
             details=details,
+            trace_id=trace.trace_id,
         )
-        raise
-
-    duration_ms = (time.perf_counter() - start) * 1000
-    details["result_count"] = len(results)
-    RequestStore(pydantic_config.request_log.path).record(
-        kind="search",
-        source="cli",
-        status="ok",
-        duration_ms=duration_ms,
-        backend=pydantic_config.docoracle.backend,
-        model=pydantic_config.embedding.model,
-        retrieval_mode=retrieval or pydantic_config.retrieval.mode,
-        request_text=text,
-        collector=collector,
-        details=details,
-    )
 
     for i, scored in enumerate(results, 1):
         chunk = scored.chunk
