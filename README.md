@@ -536,6 +536,7 @@ docoracle:
         transport: streamable-http
         url: https://example.com/mcp  # streamable-http only
         headers: {}                   # streamable-http only, optional
+        verify: true                  # streamable-http only, TLS verification (default true)
         enabled: false
 ```
 
@@ -590,8 +591,9 @@ OPENHAB_AUTH_HEADER="Bearer oh.YOUR_TOKEN"
 `${VAR}` substitution only applies when the entire value is `${VAR}`, so put
 the full `Bearer ...` value in the environment variable rather than writing
 `Bearer ${OPENHAB_API_TOKEN}` in the header. Use the endpoint reachable from
-the DocOracle host; for TLS with a self-signed certificate use `http://` on the
-LAN or configure the host to trust the certificate.
+the DocOracle host; for HTTPS with a self-signed or expired certificate, set
+`verify: false` on the server entry (or configure the host to trust the
+certificate).
 
 ## Structured Outputs
 

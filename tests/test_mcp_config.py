@@ -39,6 +39,23 @@ def test_streamable_http_entry_is_accepted() -> None:
     assert server.url == "https://example.com/mcp"  # type: ignore[union-attr]
 
 
+def test_streamable_http_verify_defaults_to_true_and_can_be_disabled() -> None:
+    config = _config(
+        [
+            {"name": "default", "transport": "streamable-http", "url": "https://a/mcp"},
+            {
+                "name": "insecure",
+                "transport": "streamable-http",
+                "url": "https://b/mcp",
+                "verify": False,
+            },
+        ]
+    )
+    servers = config.docoracle.agent.mcp_servers
+    assert servers[0].verify is True  # type: ignore[union-attr]
+    assert servers[1].verify is False  # type: ignore[union-attr]
+
+
 def test_enabled_defaults_to_true() -> None:
     config = _config([{"name": "ha", "transport": "stdio", "command": "uvx"}])
     assert config.docoracle.agent.mcp_servers[0].enabled is True

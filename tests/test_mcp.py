@@ -11,6 +11,7 @@ import pytest
 from docoracle.backends.mcp import (
     MCPConnectionError,
     MCPToolsetManager,
+    build_mcp_toolset,
     build_mcp_toolsets,
 )
 from docoracle.core.config import (
@@ -50,6 +51,20 @@ def test_build_skips_disabled_servers() -> None:
 
 def test_build_returns_empty_for_no_servers() -> None:
     assert build_mcp_toolsets([]) == []
+
+
+def test_build_passes_verify_flag_to_streamable_http_transport(monkeypatch) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        "docoracle.backends.mcp.StreamableHttpTransport",
+        lambda url, **kwargs: calls.append({"url": url, **kwargs}) or object(),
+    )
+    monkeypatch.setattr("docoracle.backends.mcp.MCPToolset", lambda transport: transport)
+    server = StreamableHTTPMCPServerConfig(
+        name="oh", transport="streamable-http", url="https://x/mcp", verify=False
+    )
+    build_mcp_toolset(server)
+    assert calls == [{"url": "https://x/mcp", "headers": {}, "verify": False}]
 
 
 def test_lifecycle_connects_on_entry_and_disconnects_on_exit() -> None:

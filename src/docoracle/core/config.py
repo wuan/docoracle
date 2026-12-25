@@ -172,6 +172,7 @@ class StreamableHTTPMCPServerConfig(BaseModel):
     headers: dict[str, str] = Field(
         default_factory=dict, description="Extra HTTP headers sent with each request"
     )
+    verify: bool = Field(True, description="Verify TLS certificates for HTTPS endpoints")
     enabled: bool = Field(True, description="Whether to connect this server")
 
 

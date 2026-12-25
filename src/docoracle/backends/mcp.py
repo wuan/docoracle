@@ -47,7 +47,9 @@ def build_mcp_toolset(config: MCPServerConfig) -> MCPToolset[Any]:
         # The union on ``transport`` is exhaustive: non-stdio entries are
         # streamable-http.
         http_config: StreamableHTTPMCPServerConfig = config
-        transport = StreamableHttpTransport(http_config.url, headers=http_config.headers)
+        transport = StreamableHttpTransport(
+            http_config.url, headers=http_config.headers, verify=http_config.verify
+        )
     return MCPToolset(transport)
 
 
