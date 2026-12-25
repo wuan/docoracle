@@ -87,7 +87,11 @@ def build_mcp_toolset(config: MCPServerConfig) -> MCPToolset[Any]:
         transport = StreamableHttpTransport(
             http_config.url, headers=http_config.headers, verify=http_config.verify
         )
-    return MCPToolset(transport, process_tool_call=_mcp_call_logger(config.name))
+    return MCPToolset(
+        transport,
+        process_tool_call=_mcp_call_logger(config.name),
+        include_instructions=True,
+    )
 
 
 def build_mcp_toolsets(servers: Sequence[MCPServerConfig]) -> list[tuple[str, MCPToolset[Any]]]:
