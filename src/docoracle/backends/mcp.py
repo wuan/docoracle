@@ -13,13 +13,15 @@ host; DocOracle does not install it.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from types import TracebackType
 from typing import Any
 
 from fastmcp.client.transports import StdioTransport, StreamableHttpTransport
-from pydantic_ai.mcp import MCPToolset
+from pydantic_ai import RunContext
+from pydantic_ai.mcp import CallToolFunc, MCPToolset, ProcessToolCallback, ToolResult
 
 from ..core.config import (
     MCPServerConfig,
@@ -39,6 +41,41 @@ class MCPConnectionError(RuntimeError):
         self.cause = cause
 
 
+def _mcp_call_logger(server_name: str) -> ProcessToolCallback:
+    """Return an INFO-level logging hook for one MCP server's tool calls."""
+
+    async def log_call(
+        ctx: RunContext[Any],
+        call_tool: CallToolFunc,
+        name: str,
+        tool_args: dict[str, Any],
+    ) -> ToolResult:
+        start = time.perf_counter()
+        try:
+            result = await call_tool(name, tool_args)
+        except Exception as exc:
+            logger.info(
+                "MCP tool call failed server=%r tool=%r args=%s duration_ms=%.1f error=%s: %s",
+                server_name,
+                name,
+                tool_args,
+                (time.perf_counter() - start) * 1000,
+                type(exc).__name__,
+                exc,
+            )
+            raise
+        logger.info(
+            "MCP tool call server=%r tool=%r args=%s duration_ms=%.1f",
+            server_name,
+            name,
+            tool_args,
+            (time.perf_counter() - start) * 1000,
+        )
+        return result
+
+    return log_call
+
+
 def build_mcp_toolset(config: MCPServerConfig) -> MCPToolset[Any]:
     """Build a pydantic-ai MCP toolset for a single enabled server entry."""
     if isinstance(config, StdioMCPServerConfig):
@@ -50,7 +87,7 @@ def build_mcp_toolset(config: MCPServerConfig) -> MCPToolset[Any]:
         transport = StreamableHttpTransport(
             http_config.url, headers=http_config.headers, verify=http_config.verify
         )
-    return MCPToolset(transport)
+    return MCPToolset(transport, process_tool_call=_mcp_call_logger(config.name))
 
 
 def build_mcp_toolsets(servers: Sequence[MCPServerConfig]) -> list[tuple[str, MCPToolset[Any]]]:

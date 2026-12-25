@@ -596,6 +596,8 @@ docoracle:
   tool error instead of crashing the request.
 - **Long-lived connections**: connections open once at startup/for the CLI
   invocation and are reused across requests; they are never opened per request.
+- **Request logging**: each executed MCP tool call is logged at INFO with the
+  server name, tool name, arguments, duration, and error details on failure.
 - **No runtime bundling**: stdio servers assume the host provides the runtime
   (e.g. `uvx`) and the server package. DocOracle does not install them.
 - **Engine unaffected**: with `docoracle.backend: engine`, no MCP server is

@@ -5,6 +5,8 @@ contacted.
 """
 
 import asyncio
+import logging
+from typing import Any
 
 import pytest
 
@@ -55,16 +57,83 @@ def test_build_returns_empty_for_no_servers() -> None:
 
 def test_build_passes_verify_flag_to_streamable_http_transport(monkeypatch) -> None:
     calls: list[dict[str, object]] = []
+    toolset_kwargs: list[dict[str, object]] = []
     monkeypatch.setattr(
         "docoracle.backends.mcp.StreamableHttpTransport",
         lambda url, **kwargs: calls.append({"url": url, **kwargs}) or object(),
     )
-    monkeypatch.setattr("docoracle.backends.mcp.MCPToolset", lambda transport: transport)
+
+    def fake_toolset(transport: object, **kwargs: object) -> object:
+        toolset_kwargs.append(kwargs)
+        return transport
+
+    monkeypatch.setattr("docoracle.backends.mcp.MCPToolset", fake_toolset)
     server = StreamableHTTPMCPServerConfig(
         name="oh", transport="streamable-http", url="https://x/mcp", verify=False
     )
     build_mcp_toolset(server)
     assert calls == [{"url": "https://x/mcp", "headers": {}, "verify": False}]
+    assert callable(toolset_kwargs[0]["process_tool_call"])
+
+
+def _capture_tool_call_hook(monkeypatch: pytest.MonkeyPatch) -> Any:
+    captured: dict[str, Any] = {}
+
+    def fake_toolset(transport: object, **kwargs: Any) -> object:
+        captured["process_tool_call"] = kwargs["process_tool_call"]
+        return transport
+
+    monkeypatch.setattr("docoracle.backends.mcp.MCPToolset", fake_toolset)
+    server = StreamableHTTPMCPServerConfig(
+        name="oh", transport="streamable-http", url="https://x/mcp"
+    )
+    build_mcp_toolset(server)
+    return captured["process_tool_call"]
+
+
+def test_mcp_tool_call_is_logged_at_info(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hook = _capture_tool_call_hook(monkeypatch)
+
+    async def call_tool(name: str, args: dict[str, Any], *, metadata: Any = None) -> Any:
+        return "ok"
+
+    async def run() -> None:
+        with caplog.at_level(logging.INFO, logger="backends.mcp"):
+            result = await hook(None, call_tool, "set_brightness", {"level": 42})
+            assert result == "ok"
+
+    asyncio.run(run())
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(
+        "MCP tool call server='oh' tool='set_brightness' args={'level': 42} duration_ms=" in m
+        for m in messages
+    )
+
+
+def test_failed_mcp_tool_call_is_logged_at_info(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hook = _capture_tool_call_hook(monkeypatch)
+
+    async def call_tool(name: str, args: dict[str, Any], *, metadata: Any = None) -> Any:
+        raise RuntimeError("server unavailable")
+
+    async def run() -> None:
+        with (
+            caplog.at_level(logging.INFO, logger="backends.mcp"),
+            pytest.raises(RuntimeError),
+        ):
+            await hook(None, call_tool, "get_status", {})
+
+    asyncio.run(run())
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(
+        "MCP tool call failed server='oh' tool='get_status' args={} duration_ms=" in m
+        and "error=RuntimeError: server unavailable" in m
+        for m in messages
+    )
 
 
 def test_lifecycle_connects_on_entry_and_disconnects_on_exit() -> None:
