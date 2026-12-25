@@ -166,9 +166,11 @@ the model may use mounted tools, that tools targeting named resources (such as a
 device) require discovering and passing exact configured identifiers from the
 server's listing tool rather than inferring them from hostnames or documentation
 labels, that an intended target is passed explicitly instead of relying on a
-tool's default target, and that external results are referenced with inline URLs.
-When no MCP toolset is mounted, the configured system prompt SHALL remain
-unchanged.
+tool's default target, that successful tool calls are treated as complete and not
+repeated or overwritten by conflicting calls, that failed calls are corrected or
+reported rather than retried in a loop, and that external results are referenced
+with inline URLs. When no MCP toolset is mounted, the configured system prompt
+SHALL remain unchanged.
 
 #### Scenario: MCP tools are mounted
 - **WHEN** the agent is constructed with one or more enabled MCP toolsets
@@ -184,3 +186,21 @@ unchanged.
 - **WHEN** the model uses an MCP web-search tool to answer a question
 - **THEN** the answer references the used web results with their URLs inline rather
   than expecting them to resolve as documentation citation labels
+
+### Requirement: Agent run limits
+
+The agent backend SHALL bound each run with configurable limits for model
+requests (`docoracle.agent.max_requests`, default 12) and successful tool calls
+(`docoracle.agent.max_tool_calls`, default 10). Both MUST reject non-positive
+values at configuration load. Exceeding either limit MUST fail with a clear
+error naming the configured limits rather than looping indefinitely.
+
+#### Scenario: Runaway tool-call loop is stopped
+- **WHEN** the model keeps calling tools without producing a final answer
+- **THEN** the run stops once the configured request or tool-call limit is
+  exceeded and raises an error naming the limits
+
+#### Scenario: Limits are configurable and validated
+- **WHEN** configuration sets `max_requests` or `max_tool_calls` to a
+  non-positive value
+- **THEN** configuration loading fails

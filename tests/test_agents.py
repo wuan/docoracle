@@ -306,10 +306,18 @@ class FakeAgent:
         self.prompts: list[str] = []
         self.deps: list[Any] = []
         self.messages: list[Any] = []
+        self.usage_limits: list[Any] = []
 
-    def run_sync(self, prompt: str, deps: Any = None, model_settings: Any = None) -> Any:
+    def run_sync(
+        self,
+        prompt: str,
+        deps: Any = None,
+        model_settings: Any = None,
+        usage_limits: Any = None,
+    ) -> Any:
         self.prompts.append(prompt)
         self.deps.append(deps)
+        self.usage_limits.append(usage_limits)
         if deps is not None:
             deps.results.extend(self.results)
         outer = self
@@ -323,8 +331,14 @@ class FakeAgent:
 
         return Result()
 
-    async def run(self, prompt: str, deps: Any = None, model_settings: Any = None) -> Any:
-        return self.run_sync(prompt, deps, model_settings)
+    async def run(
+        self,
+        prompt: str,
+        deps: Any = None,
+        model_settings: Any = None,
+        usage_limits: Any = None,
+    ) -> Any:
+        return self.run_sync(prompt, deps, model_settings, usage_limits)
 
 
 def _make_agent(mock_searcher: MockSearcher, mock_llm_client: MockLLMClient) -> QAAgent:
@@ -343,6 +357,9 @@ class TestQAAgent:
         result = qa.ask("What is the answer?", module="m")
 
         assert result is expected
+        limits = qa.agent.usage_limits[0]  # type: ignore[attr-defined]
+        assert limits.request_limit == qa.config.docoracle.agent.max_requests
+        assert limits.tool_calls_limit == qa.config.docoracle.agent.max_tool_calls
         # Retrieval inputs travel through RetrievalState, not the prompt.
         assert qa.agent.prompts[0] == "What is the answer?"  # type: ignore[attr-defined]
         assert qa.agent.deps[0].filters == {"module": "m"}  # type: ignore[attr-defined]
@@ -450,13 +467,19 @@ class TestQAAgent:
         )
 
         class ToolCallingAgent(FakeAgent):
-            def run_sync(self, prompt: str, deps: Any = None, model_settings: Any = None) -> Any:
+            def run_sync(
+                self,
+                prompt: str,
+                deps: Any = None,
+                model_settings: Any = None,
+                usage_limits: Any = None,
+            ) -> Any:
                 # Simulate a retrieval-tool embedding call and a summarize call
                 # during the agent run, plus the agent's own model turns.
                 ctx = SimpleNamespace(deps=deps)
                 qa.retrieval_tool.search(ctx, query="tool query")
                 qa.summary_tool._summarize_tool(ctx, "tool text")
-                return super().run_sync(prompt, deps, model_settings)
+                return super().run_sync(prompt, deps, model_settings, usage_limits)
 
         qa.agent = ToolCallingAgent(AnswerResponse(answer="done"), usage=usage)  # type: ignore[assignment]
         result = qa.ask_detailed("Question?")
@@ -475,7 +498,13 @@ class TestQAAgent:
         qa = _make_agent(mock_searcher, mock_llm_client)
 
         class AsyncUsageAgent:
-            async def run(self, prompt: str, deps: Any = None, model_settings: Any = None) -> Any:
+            async def run(
+                self,
+                prompt: str,
+                deps: Any = None,
+                model_settings: Any = None,
+                usage_limits: Any = None,
+            ) -> Any:
                 if prompt == "slow":
                     await asyncio.sleep(0.01)
                 tokens = 100 if prompt == "slow" else 10

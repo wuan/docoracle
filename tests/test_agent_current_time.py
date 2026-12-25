@@ -52,6 +52,20 @@ def test_timezone_defaults_to_utc() -> None:
     assert config.docoracle.agent.timezone == "UTC"
 
 
+def test_agent_run_limits_default_and_can_be_configured() -> None:
+    assert Config().docoracle.agent.max_requests == 12
+    assert Config().docoracle.agent.max_tool_calls == 10
+    config = Config(docoracle={"agent": {"max_requests": 4, "max_tool_calls": 3}})  # type: ignore[arg-type]
+    assert config.docoracle.agent.max_requests == 4
+    assert config.docoracle.agent.max_tool_calls == 3
+
+
+@pytest.mark.parametrize("field", ["max_requests", "max_tool_calls"])
+def test_agent_run_limits_must_be_positive(field: str) -> None:
+    with pytest.raises(ValidationError):
+        Config(docoracle={"agent": {field: 0}})  # type: ignore[arg-type]
+
+
 def test_valid_iana_timezone_is_accepted() -> None:
     config = Config(docoracle={"agent": {"timezone": "Europe/Berlin"}})  # type: ignore[arg-type]
     assert config.docoracle.agent.timezone == "Europe/Berlin"
@@ -150,6 +164,11 @@ def test_instructions_include_mounted_tool_guidance_with_mcp_toolsets() -> None:
     assert "exact configured name" in instructions
     assert "hostnames" in instructions
     assert "default target" in instructions
+    assert "successful tool call" in instructions
+    assert "preset" in instructions
+    assert "overwrites" in instructions
+    assert "retrying" in instructions
+    assert "stop calling tools" in instructions
     assert "URLs inline" in instructions
     assert "documentation citation labels" in instructions
 
@@ -164,6 +183,8 @@ def test_repo_config_loads_with_documented_timezone_and_brave_example() -> None:
     config = Config.from_yaml(str(ROOT / "config.yaml"))
 
     assert config.docoracle.agent.timezone == "UTC"
+    assert config.docoracle.agent.max_requests == 12
+    assert config.docoracle.agent.max_tool_calls == 10
     assert config.docoracle.agent.mcp_servers == []
     assert "brave_search" in config_text
     assert "@brave/brave-search-mcp-server" in config_text

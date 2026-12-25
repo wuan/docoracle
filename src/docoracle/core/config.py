@@ -193,6 +193,21 @@ class AgentConfig(BaseModel):
             "(e.g. 'Europe/Berlin'; defaults to 'UTC')."
         ),
     )
+    max_requests: int = Field(
+        12,
+        ge=1,
+        le=100,
+        description=(
+            "Maximum number of model requests per agent run. Caps tool-call "
+            "loops; pydantic-ai's default is 50."
+        ),
+    )
+    max_tool_calls: int = Field(
+        10,
+        ge=1,
+        le=100,
+        description="Maximum number of successful tool calls per agent run.",
+    )
     mcp_servers: list[MCPServerConfig] = Field(
         default_factory=list,
         description=(

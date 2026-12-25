@@ -548,6 +548,8 @@ docoracle:
   backend: agent
   agent:
     timezone: Europe/Berlin  # IANA timezone name; defaults to UTC
+    max_requests: 12         # model requests per run; default 12
+    max_tool_calls: 10       # successful tool calls per run; default 10
 ```
 
 `docoracle.agent.timezone` defaults to `UTC`, so answers do not depend on the
@@ -555,6 +557,12 @@ host or container timezone. Set it to an IANA name such as `Europe/Berlin` for
 local time; values are validated when configuration loads and an unknown name
 fails with an error naming the value. The engine backend ignores this setting
 and mounts no tools.
+
+`max_requests` and `max_tool_calls` bound an agent run so a model cannot loop
+indefinitely on repeated tool calls (pydantic-ai's default request limit is 50).
+Both must be positive integers. When a run exceeds either limit it fails with a
+clear `AgentLimitError` error naming the configured limits, and the error is
+recorded in the request log like any other failed request.
 
 ### MCP tools
 
@@ -607,9 +615,10 @@ docoracle:
   instructions state that the model may use the mounted tools, should discover
   valid identifiers (such as device names) through the server's listing tool
   and pass exact configured names rather than inferring them from hostnames or
-  documentation labels, and should reference external results with their URLs
-  inline rather than expecting them to resolve as documentation citation labels.
-  With no MCP toolsets the
+  documentation labels, should treat successful tool calls as complete without
+  repeating them or overwriting an applied preset/configuration, and should
+  reference external results with their URLs inline rather than expecting them
+  to resolve as documentation citation labels. With no MCP toolsets the
   configured `prompts.system` is used unchanged. If your custom `prompts.system`
   forbids external sources (for example a “do not reference external sources”
   rule), remove that rule when enabling MCP web search; the guidance is appended

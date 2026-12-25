@@ -22,7 +22,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.toolsets.abstract import ToolsetTool
 
-from docoracle.backends.agent import QAAgent, RetrievalState
+from docoracle.backends.agent import AgentLimitError, QAAgent, RetrievalState
 from docoracle.backends.factory import create_answer_backend
 from docoracle.backends.mcp import MCPConnectionError, MCPToolsetManager
 from docoracle.core.config import Config
@@ -281,6 +281,67 @@ def test_agent_survives_dying_mcp_server() -> None:
     assert result.answer == "done"
     # The failing tool was invoked but the run completed instead of crashing.
     assert stub.calls == [("echo", {"text": "hi"})]
+
+
+def _looping_model() -> FunctionModel:
+    def fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(tool_name="echo", args={"text": "hi"})])
+
+    return FunctionModel(fn)
+
+
+def test_agent_loop_is_stopped_by_request_limit() -> None:
+    stub = StubMCPToolset("stub")
+    config = Config(
+        docoracle={"backend": "agent", "agent": {"max_requests": 3, "max_tool_calls": 10}}  # type: ignore[arg-type]
+    )
+    with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
+        qa = QAAgent(_StubSearcher(), llm_client=_StubLLM(), config=config, toolsets=[stub])
+    qa.agent = Agent(
+        _looping_model(),
+        output_type=AnswerResponse,
+        deps_type=RetrievalState,
+        tools=[
+            qa.retrieval_tool.as_tool(),
+            qa.summary_tool.as_tool(),
+            qa.current_time_tool.as_tool(),
+        ],
+        toolsets=qa.mcp_toolsets,
+    )
+
+    with pytest.raises(AgentLimitError) as exc:
+        qa.ask("ping")
+
+    assert "max_requests" in str(exc.value)
+    assert "request_limit of 3" in str(exc.value)
+    assert len(stub.calls) == 3
+
+
+def test_agent_loop_is_stopped_by_tool_call_limit() -> None:
+    stub = StubMCPToolset("stub")
+    config = Config(
+        docoracle={"backend": "agent", "agent": {"max_requests": 10, "max_tool_calls": 2}}  # type: ignore[arg-type]
+    )
+    with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
+        qa = QAAgent(_StubSearcher(), llm_client=_StubLLM(), config=config, toolsets=[stub])
+    qa.agent = Agent(
+        _looping_model(),
+        output_type=AnswerResponse,
+        deps_type=RetrievalState,
+        tools=[
+            qa.retrieval_tool.as_tool(),
+            qa.summary_tool.as_tool(),
+            qa.current_time_tool.as_tool(),
+        ],
+        toolsets=qa.mcp_toolsets,
+    )
+
+    with pytest.raises(AgentLimitError) as exc:
+        qa.ask("ping")
+
+    assert "max_tool_calls" in str(exc.value)
+    assert "tool_calls_limit of 2" in str(exc.value)
+    assert len(stub.calls) == 2
 
 
 def test_existing_agent_behavior_without_mcp() -> None:

@@ -23,8 +23,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic_ai import Agent, ModelSettings, RunContext, Tool
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai.usage import UsageLimits
 
 from ..api.structured_llm_client import StructuredLLMClient, build_chat_model
 from ..core.bm25_index import prepare_query_for_embedding
@@ -54,10 +56,19 @@ MCP_TOOLS_INSTRUCTION = (
     "(for example list_devices) and pass an exact configured name; never infer "
     "identifiers from hostnames, URLs, or documentation labels. If a tool has a "
     "default target, pass the intended target explicitly instead of relying on "
-    "the default. When you use external results, reference them with their URLs "
-    "inline in the answer rather than expecting them to resolve as "
+    "the default. Treat a successful tool call as complete: do not repeat it, and "
+    "do not follow a tool that applies a complete configuration (such as loading "
+    "a preset) with another call that overwrites that configuration. If a tool "
+    "call fails, correct the arguments or report the failure instead of retrying "
+    "the same call in a loop. Once the requested action succeeds, stop calling "
+    "tools and answer. When you use external results, reference them with their "
+    "URLs inline in the answer rather than expecting them to resolve as "
     "documentation citation labels."
 )
+
+
+class AgentLimitError(RuntimeError):
+    """Raised when an agent run exceeds its configured request or tool-call limit."""
 
 
 @dataclass
@@ -321,6 +332,18 @@ class QAAgent:
             settings["max_tokens"] = max_tokens
         return settings
 
+    def _usage_limits(self) -> UsageLimits:
+        return UsageLimits(
+            request_limit=self.config.docoracle.agent.max_requests,
+            tool_calls_limit=self.config.docoracle.agent.max_tool_calls,
+        )
+
+    def _limit_error(self, exc: UsageLimitExceeded) -> AgentLimitError:
+        return AgentLimitError(
+            f"Agent exceeded configured limit: {exc}. Adjust "
+            "docoracle.agent.max_requests or docoracle.agent.max_tool_calls."
+        )
+
     def _build_prompt(self, question: str) -> str:
         """Return the user prompt.
 
@@ -376,11 +399,15 @@ class QAAgent:
         mode = self._resolve_mode(retrieval)
         active_collector = collector if collector is not None else UsageCollector()
         state = self._make_state(mode, module, component, version, k, active_collector)
-        result = self.agent.run_sync(
-            self._build_prompt(question),
-            deps=state,
-            model_settings=self._model_settings(temperature, max_tokens),
-        )
+        try:
+            result = self.agent.run_sync(
+                self._build_prompt(question),
+                deps=state,
+                model_settings=self._model_settings(temperature, max_tokens),
+                usage_limits=self._usage_limits(),
+            )
+        except UsageLimitExceeded as exc:
+            raise self._limit_error(exc) from exc
         self._record_agent_usage(active_collector, result)
         return result.output, dedupe_scored_chunks(state.results), mode
 
@@ -399,11 +426,15 @@ class QAAgent:
         mode = self._resolve_mode(retrieval)
         active_collector = collector if collector is not None else UsageCollector()
         state = self._make_state(mode, module, component, version, k, active_collector)
-        result = await self.agent.run(
-            self._build_prompt(question),
-            deps=state,
-            model_settings=self._model_settings(temperature, max_tokens),
-        )
+        try:
+            result = await self.agent.run(
+                self._build_prompt(question),
+                deps=state,
+                model_settings=self._model_settings(temperature, max_tokens),
+                usage_limits=self._usage_limits(),
+            )
+        except UsageLimitExceeded as exc:
+            raise self._limit_error(exc) from exc
         self._record_agent_usage(active_collector, result)
         return result.output, dedupe_scored_chunks(state.results), mode
 
@@ -547,11 +578,15 @@ class QAAgent:
     ) -> dict[str, Any]:
         """Answer a question and return the tool calls alongside the answer."""
         state = self._make_state(self.default_mode, module, component, version, k)
-        result = self.agent.run_sync(
-            self._build_prompt(question),
-            deps=state,
-            model_settings=self._model_settings(None, None),
-        )
+        try:
+            result = self.agent.run_sync(
+                self._build_prompt(question),
+                deps=state,
+                model_settings=self._model_settings(None, None),
+                usage_limits=self._usage_limits(),
+            )
+        except UsageLimitExceeded as exc:
+            raise self._limit_error(exc) from exc
         tool_calls: list[dict[str, Any]] = []
         for message in result.all_messages():
             for part in getattr(message, "parts", []):
