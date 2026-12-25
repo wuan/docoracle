@@ -7,6 +7,7 @@ is used either.
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 from unittest.mock import patch
 
@@ -128,10 +129,10 @@ def _make_agent(toolsets: list[AbstractToolset[RetrievalState]] | None = None) -
         return QAAgent(_StubSearcher(), llm_client=_StubLLM(), config=Config(), toolsets=toolsets)
 
 
-def _install_model(qa: QAAgent, *, call_tool: bool = True, tool_name: str = "echo") -> None:
-    """Rebuild the inner agent around a function model, keeping the mounted toolsets."""
+def _install_agent_model(qa: QAAgent, model: FunctionModel) -> None:
+    """Rebuild the inner agent around a function model, keeping toolsets and guard."""
     qa.agent = Agent(
-        _function_model(call_tool=call_tool, tool_name=tool_name),
+        model,
         output_type=AnswerResponse,
         deps_type=RetrievalState,
         tools=[
@@ -140,7 +141,13 @@ def _install_model(qa: QAAgent, *, call_tool: bool = True, tool_name: str = "ech
             qa.current_time_tool.as_tool(),
         ],
         toolsets=qa.mcp_toolsets,
+        capabilities=[qa.loop_guard],
     )
+
+
+def _install_model(qa: QAAgent, *, call_tool: bool = True, tool_name: str = "echo") -> None:
+    """Rebuild the inner agent around a function model, keeping the mounted toolsets."""
+    _install_agent_model(qa, _function_model(call_tool=call_tool, tool_name=tool_name))
 
 
 # =============================================================================
@@ -284,10 +291,74 @@ def test_agent_survives_dying_mcp_server() -> None:
 
 
 def _looping_model() -> FunctionModel:
+    counter = itertools.count()
+
     def fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
-        return ModelResponse(parts=[ToolCallPart(tool_name="echo", args={"text": "hi"})])
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name="echo", args={"text": f"call-{next(counter)}"})]
+        )
 
     return FunctionModel(fn)
+
+
+def _repeating_model() -> FunctionModel:
+    def fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        if any(tool.name == "echo" for tool in info.function_tools):
+            return ModelResponse(parts=[ToolCallPart(tool_name="echo", args={"text": "hi"})])
+        output_tool = info.output_tools[0].name
+        return ModelResponse(parts=[ToolCallPart(tool_name=output_tool, args={"answer": "done"})])
+
+    return FunctionModel(fn)
+
+
+def _distinct_calls_model() -> FunctionModel:
+    counter = itertools.count()
+
+    def fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        if any(tool.name == "echo" for tool in info.function_tools):
+            index = next(counter)
+            if index < 2:
+                return ModelResponse(
+                    parts=[ToolCallPart(tool_name="echo", args={"text": f"hi-{index}"})]
+                )
+        output_tool = info.output_tools[0].name
+        return ModelResponse(parts=[ToolCallPart(tool_name=output_tool, args={"answer": "done"})])
+
+    return FunctionModel(fn)
+
+
+def test_agent_blocks_duplicate_tool_call_and_forces_answer() -> None:
+    stub = StubMCPToolset("stub")
+    qa = _make_agent([stub])
+    _install_agent_model(qa, _repeating_model())
+
+    result = qa.ask("ping")
+
+    assert result.answer == "done"
+    # The repeated call was skipped instead of executing the side effect twice.
+    assert stub.calls == [("echo", {"text": "hi"})]
+
+
+def test_agent_blocks_repeated_failing_tool_call() -> None:
+    stub = StubMCPToolset("stub", fail_on_call=True)
+    qa = _make_agent([stub])
+    _install_agent_model(qa, _repeating_model())
+
+    result = qa.ask("ping")
+
+    assert result.answer == "done"
+    assert stub.calls == [("echo", {"text": "hi"})]
+
+
+def test_agent_allows_distinct_tool_calls() -> None:
+    stub = StubMCPToolset("stub")
+    qa = _make_agent([stub])
+    _install_agent_model(qa, _distinct_calls_model())
+
+    result = qa.ask("ping")
+
+    assert result.answer == "done"
+    assert stub.calls == [("echo", {"text": "hi-0"}), ("echo", {"text": "hi-1"})]
 
 
 def test_agent_loop_is_stopped_by_request_limit() -> None:
@@ -297,17 +368,7 @@ def test_agent_loop_is_stopped_by_request_limit() -> None:
     )
     with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
         qa = QAAgent(_StubSearcher(), llm_client=_StubLLM(), config=config, toolsets=[stub])
-    qa.agent = Agent(
-        _looping_model(),
-        output_type=AnswerResponse,
-        deps_type=RetrievalState,
-        tools=[
-            qa.retrieval_tool.as_tool(),
-            qa.summary_tool.as_tool(),
-            qa.current_time_tool.as_tool(),
-        ],
-        toolsets=qa.mcp_toolsets,
-    )
+    _install_agent_model(qa, _looping_model())
 
     with pytest.raises(AgentLimitError) as exc:
         qa.ask("ping")
@@ -324,17 +385,7 @@ def test_agent_loop_is_stopped_by_tool_call_limit() -> None:
     )
     with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
         qa = QAAgent(_StubSearcher(), llm_client=_StubLLM(), config=config, toolsets=[stub])
-    qa.agent = Agent(
-        _looping_model(),
-        output_type=AnswerResponse,
-        deps_type=RetrievalState,
-        tools=[
-            qa.retrieval_tool.as_tool(),
-            qa.summary_tool.as_tool(),
-            qa.current_time_tool.as_tool(),
-        ],
-        toolsets=qa.mcp_toolsets,
-    )
+    _install_agent_model(qa, _looping_model())
 
     with pytest.raises(AgentLimitError) as exc:
         qa.ask("ping")

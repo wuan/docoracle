@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from docoracle.api.structured_llm_client import StructuredLLMClient
+from docoracle.backends.agent import AgentLimitError
 from docoracle.backends.factory import create_answer_backend
 from docoracle.backends.mcp import MCPToolsetManager, build_mcp_toolsets
 from docoracle.backends.protocol import AnswerBackend
@@ -351,6 +352,18 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(AgentLimitError)
+async def _agent_limit_exception_handler(request: Request, exc: AgentLimitError):
+    """Return a clear response when an agent run exceeds its configured limits."""
+    logger.error(
+        "Agent run limit exceeded serving %s %s: %s", request.method, request.url.path, exc
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"{type(exc).__name__}: {exc}"},
+    )
 
 
 @app.exception_handler(Exception)

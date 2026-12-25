@@ -16,13 +16,15 @@ state and callers can still report retrieval provenance.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic_ai import Agent, ModelSettings, RunContext, Tool
+from pydantic_ai import Agent, ModelRequestContext, ModelSettings, RunContext, Tool
+from pydantic_ai.capabilities import AbstractCapability, WrapToolExecuteHandler
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.toolsets import AbstractToolset
@@ -51,19 +53,24 @@ _WEEKDAYS = (
 
 MCP_TOOLS_INSTRUCTION = (
     "You may also use the mounted tools (for example web search) to answer "
-    "questions. When calling a mounted tool that targets a named resource such as "
-    "a device, first discover the valid identifiers with the server's listing tool "
-    "(for example list_devices) and pass an exact configured name; never infer "
-    "identifiers from hostnames, URLs, or documentation labels. If a tool has a "
-    "default target, pass the intended target explicitly instead of relying on "
-    "the default. Treat a successful tool call as complete: do not repeat it, and "
-    "do not follow a tool that applies a complete configuration (such as loading "
-    "a preset) with another call that overwrites that configuration. If a tool "
-    "call fails, correct the arguments or report the failure instead of retrying "
-    "the same call in a loop. Once the requested action succeeds, stop calling "
-    "tools and answer. When you use external results, reference them with their "
-    "URLs inline in the answer rather than expecting them to resolve as "
-    "documentation citation labels."
+    "questions. Only call tools that are necessary to fulfill the user's explicit "
+    "request. Do not perform unrequested tool actions or extra configuration: "
+    "never create, change, pause, cancel, or inspect timers, schedules, or other "
+    "unrelated state, and do not change brightness, presets, layouts, or other "
+    "settings unless the user explicitly asks for that. Use the smallest set of "
+    "calls that satisfies the request. When calling a mounted tool that targets a "
+    "named resource such as a device, first discover the valid identifiers with "
+    "the server's listing tool (for example list_devices) and pass an exact "
+    "configured name; never infer identifiers from hostnames, URLs, or "
+    "documentation labels. If a tool has a default target, pass the intended "
+    "target explicitly instead of relying on the default. Treat a successful tool "
+    "call as complete: do not repeat it, and do not follow a tool that applies a "
+    "complete configuration (such as loading a preset) with another call that "
+    "overwrites that configuration. If a tool call fails, correct the arguments "
+    "or report the failure instead of retrying the same call in a loop. Once the "
+    "requested action succeeds, stop calling tools and answer. When you use "
+    "external results, reference them with their URLs inline in the answer rather "
+    "than expecting them to resolve as documentation citation labels."
 )
 
 
@@ -85,6 +92,70 @@ class RetrievalState:
     k: int | None = None
     filters: dict[str, Any] = field(default_factory=dict)
     collector: UsageCollector = field(default_factory=UsageCollector)
+    attempted_tool_calls: set[str] = field(default_factory=set)
+    tool_results: dict[str, Any] = field(default_factory=dict)
+    loop_detected: bool = False
+    loop_guard_applied: bool = False
+
+
+def _tool_call_key(tool_name: str, args: dict[str, Any]) -> str:
+    normalized = json.dumps(args, sort_keys=True, default=str, ensure_ascii=False)
+    return f"{tool_name}\0{normalized}"
+
+
+class ToolLoopGuard(AbstractCapability[RetrievalState]):
+    """Block repeated identical tool calls and force a final answer afterwards.
+
+    A model that keeps issuing the same call can loop until the hard run limit
+    fails the request. This guard caches each attempted call per run, skips
+    repeats without running the tool again, and removes function tools from the
+    next model request so the model must answer with the results it already has.
+    """
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[RetrievalState],
+        *,
+        call: ToolCallPart,
+        tool_def: Any,
+        args: dict[str, Any],
+        handler: WrapToolExecuteHandler,
+    ) -> Any:
+        key = _tool_call_key(call.tool_name, args)
+        state = ctx.deps
+        if key in state.attempted_tool_calls:
+            state.loop_detected = True
+            return state.tool_results.get(
+                key,
+                "This exact tool call has already been attempted in this run; "
+                "do not retry it. Use the previous results or report the failure.",
+            )
+        state.attempted_tool_calls.add(key)
+        result = await handler(args)
+        state.tool_results[key] = result
+        return result
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[RetrievalState],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        state = ctx.deps
+        if not state.loop_detected or state.loop_guard_applied:
+            return request_context
+        params = request_context.model_request_parameters
+        if not params.function_tools and not params.native_tools:
+            return request_context
+        ctx.enqueue(
+            "A repeated tool call was blocked to prevent a loop. Do not call any "
+            "more tools; answer the user's request now using the tool results "
+            "already available."
+        )
+        state.loop_guard_applied = True
+        return replace(
+            request_context,
+            model_request_parameters=replace(params, function_tools=[], native_tools=[]),
+        )
 
 
 class RetrievalTool:
@@ -306,6 +377,7 @@ class QAAgent:
         # The retrieval, summary, and current-time tools are always-on internal
         # built-ins; MCP toolsets are mounted alongside them and never replace them.
         self.mcp_toolsets: list[AbstractToolset[RetrievalState]] = list(toolsets or [])
+        self.loop_guard = ToolLoopGuard()
         instructions = self.config.prompts.system
         if self.mcp_toolsets:
             instructions = f"{instructions}\n\n{MCP_TOOLS_INSTRUCTION}"
@@ -320,6 +392,7 @@ class QAAgent:
                 self.current_time_tool.as_tool(),
             ],
             toolsets=self.mcp_toolsets,
+            capabilities=[self.loop_guard],
         )
 
     def _model_settings(self, temperature: float | None, max_tokens: int | None) -> ModelSettings:

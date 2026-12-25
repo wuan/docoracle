@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from docoracle.backends.agent import AgentLimitError
 from docoracle.core.config import Config
 from docoracle.core.hybrid_searcher import HybridSearcher
 from docoracle.core.models import Chunk
@@ -192,6 +193,19 @@ def test_unhandled_exception_returns_logged_500(client: TestClient, fake_parts, 
     response = raw_client.post("/ask", json={"question": "q"})
     assert response.status_code == 500
     assert "RuntimeError" in response.json()["detail"]
+
+
+def test_agent_limit_error_returns_clear_500(client: TestClient, fake_parts, monkeypatch):
+    async def limited(**kwargs):
+        raise AgentLimitError("Agent exceeded configured limit: tool_calls_limit of 10")
+
+    monkeypatch.setattr(fake_parts.backend, "ask_detailed_async", limited)
+    raw_client = TestClient(app, raise_server_exceptions=False)
+    response = raw_client.post("/ask", json={"question": "q"})
+
+    assert response.status_code == 500
+    assert "AgentLimitError" in response.json()["detail"]
+    assert "tool_calls_limit of 10" in response.json()["detail"]
 
 
 # -----------------------------------------------------------------------------

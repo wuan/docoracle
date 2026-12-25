@@ -162,7 +162,10 @@ be unchanged.
 ### Requirement: Agent guidance for mounted MCP tools
 
 When at least one MCP toolset is mounted, the agent instructions SHALL state that
-the model may use mounted tools, that tools targeting named resources (such as a
+the model may use mounted tools, that it only calls tools necessary to fulfill the
+user's explicit request, that it must not perform unrequested tool actions or
+extra configuration (such as timers, schedules, brightness, presets, or layouts
+unless explicitly requested), that tools targeting named resources (such as a
 device) require discovering and passing exact configured identifiers from the
 server's listing tool rather than inferring them from hostnames or documentation
 labels, that an intended target is passed explicitly instead of relying on a
@@ -204,3 +207,23 @@ error naming the configured limits rather than looping indefinitely.
 - **WHEN** configuration sets `max_requests` or `max_tool_calls` to a
   non-positive value
 - **THEN** configuration loading fails
+
+### Requirement: Duplicate tool-call guard
+
+Within a single run, an identical tool call (same tool name and arguments) SHALL
+not execute more than once. When the model repeats such a call, the guard MUST
+return the cached result (or the prior failure notice) without running the tool
+again and MUST remove function tools from the next model request so the model
+answers with the results already gathered.
+
+#### Scenario: Repeated identical call is skipped
+- **WHEN** the model repeats the same tool call with identical arguments in one
+  run
+- **THEN** the tool executes only once and the model is forced to answer without
+  further tool access
+
+#### Scenario: Repeated failing call is not retried
+- **WHEN** a tool call fails and the model repeats the same call with identical
+  arguments
+- **THEN** the tool is not invoked again and the model is forced to answer or
+  report the failure

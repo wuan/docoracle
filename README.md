@@ -564,6 +564,11 @@ Both must be positive integers. When a run exceeds either limit it fails with a
 clear `AgentLimitError` error naming the configured limits, and the error is
 recorded in the request log like any other failed request.
 
+Repeated identical tool calls within one run are also blocked before execution:
+the tool is not run again, its previous result (or failure notice) is returned,
+and on the next model turn all tools are removed so the model must answer with
+the results it already has instead of looping.
+
 ### MCP tools
 
 Under the `agent` backend you can expose tools from external
@@ -612,7 +617,10 @@ docoracle:
   contacted and no MCP toolsets are constructed. MCP entries are still validated
   when configuration loads.
 - **Prompt guidance**: when at least one MCP toolset is enabled, the agent
-  instructions state that the model may use the mounted tools, should discover
+  instructions state that the model may use the mounted tools, should only call
+  tools necessary for the user's explicit request, should not perform
+  unrequested tool actions or extra configuration (such as timers, schedules,
+  brightness, presets, or layouts unless explicitly requested), should discover
   valid identifiers (such as device names) through the server's listing tool
   and pass exact configured names rather than inferring them from hostnames or
   documentation labels, should treat successful tool calls as complete without
