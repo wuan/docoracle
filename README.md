@@ -26,7 +26,7 @@ Answer questions about your Antora/AsciiDoc documentation using LLM APIs.
 - **Filtering**: Search within specific modules, components, or versions
 - **Structured outputs**: Type-safe LLM responses with Pydantic validation
 - **Per-request usage accounting**: Token counts and best-effort USD cost for ask, search, and ingest requests, surfaced in API responses, CLI output, and the web UI
-- **Local request log**: Every HTTP and CLI request is recorded in SQLite (`./data/requests.db` by default) with usage, timing, and request metadata (no generated answers or chunk text)
+- **Local request log**: Every ask, search, and ingest request (HTTP or CLI) is recorded in SQLite (`./data/requests.db` by default) with usage, timing, and request metadata (no generated answers or chunk text)
 - **Automatic store reload**: A running server detects store updates written by an external ingest and reloads without a restart (store data only; config and open browser tabs are not refreshed)
 
 ## Quick Start
@@ -94,7 +94,7 @@ antora-docs/
 
 ```bash
 # Using CLI
-python -m src.cli ingest
+python -m docoracle.cli ingest
 docoracle ingest
 
 # With options
@@ -105,10 +105,15 @@ This will:
 1. Load all AsciiDoc files from your Antora project
 2. Parse metadata (module, component, version, page role)
 3. Split into chunks (512 tokens by default)
-4. Generate embeddings using LLM
-5. Store embeddings in a local FAISS index and chunks in a BM25 index
+4. Reconcile chunks with the existing store by deterministic chunk ID, keeping
+   unchanged chunks, replacing changed ones, and deleting removed ones for the
+   components loaded in this run
+5. Reuse cached embeddings for unchanged text and generate embeddings only for
+   new or changed chunks (unless `--force` is given)
+6. Update the local FAISS semantic index, BM25 lexical index, embedding cache,
+   and store version marker
 
-> **Note**: Re-ingest is required after upgrading from a pre-`0.2.0` install — the on-disk layout changed from `metadata.pkl` to `chunks.pkl` + `bm25.pkl` + `index.faiss`. See [On-disk layout](#on-disk-layout) below.
+> **Note**: Re-ingest is required after upgrading from a pre-`0.2.0` install — the on-disk layout changed from `metadata.pkl` to `chunks.pkl` + `bm25.pkl` + `index.faiss` (plus `_id_map.pkl`, `embedding_cache.pkl`, and `store_version.json`). See [On-disk layout](#on-disk-layout) below.
 
 ### 5. Start the web server
 
@@ -118,7 +123,7 @@ docoracle serve
 docoracle serve --host 0.0.0.0 --port 8080
 
 # Or directly
-python -m src.cli serve
+python -m docoracle.cli serve
 ```
 
 ### 6. Ask questions via CLI
@@ -146,10 +151,10 @@ docoracle ask "What's new in v2?" --show-context
 docoracle-server
 
 # Or directly with uvicorn
-python -m src.server
+python -m docoracle.server
 
 # Or with custom host/port
-uvicorn src.server.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn docoracle.server.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 The server will start at `http://localhost:8000`
@@ -273,7 +278,8 @@ The web UI provides:
 - Loading spinner during processing
 - Answer display with formatted text
 - Source references with clickable citations to the original documentation
-- Recent question history
+- Server-backed History browser with expandable details (clicking an `ask` row
+  re-runs the question; clicking a `search` row prefills the input)
 
 ## Commands
 
@@ -286,11 +292,18 @@ Options:
   --antora-root TEXT    Path to Antora project root
   --chunk-size INTEGER  Chunk size in tokens (default: 512)
   --overlap INTEGER     Overlap between chunks (default: 50)
-  --force               Force re-ingest even if index exists
+  --force               Re-embed all chunks, bypassing the embedding cache
+  --test-mode           Show chunks without creating embeddings or updating the store
 ```
 
+Re-running `ingest` synchronizes the store incrementally: unchanged chunks are
+kept, changed chunks are replaced, new chunks are added, and removed chunks are
+deleted for components loaded in the run. Only text missing from the embedding
+cache is sent to the embedding service. `--test-mode` prints the parsed chunks
+without creating embeddings or writing store files.
+
 Prints a usage/cost summary and records the request in SQLite with
-`source="cli"`.
+`source="cli"` (test mode does not record a request).
 
 ### `ask`
 
@@ -383,17 +396,20 @@ docoracle/
 │       ├── core/
 │       │   ├── __init__.py
 │       │   ├── models.py           # Data models (Chunk, Document) - Pydantic
-│       │   ├── config.py          # Configuration management - Pydantic
-│       │   ├── llm_outputs.py     # Structured LLM output models
-│       │   ├── loader.py          # Antora-aware AsciiDoc loader
-│       │   ├── chunker.py         # Text chunker
-│       │   ├── converter.py       # AsciiDoc -> Markdown conversion
-│       │   ├── search_index.py    # SearchIndex Protocol, ScoredChunk, matches_filters
-│       │   ├── semantic_index.py  # FAISS-backed semantic index
-│       │   ├── bm25_index.py      # BM25 lexical index (German tokenizer)
-│       │   ├── hybrid_searcher.py # Composes semantic + BM25 via RRF
-│       │   ├── usage.py           # Per-request usage collection + pricing
-│       │   └── request_store.py   # SQLite request log (best-effort)
+│       │   ├── config.py           # Configuration management - Pydantic
+│       │   ├── atomic_io.py        # Atomic file replacement for store files
+│       │   ├── llm_outputs.py      # Structured LLM output models
+│       │   ├── loader.py           # Antora-aware AsciiDoc loader
+│       │   ├── chunker.py          # Text chunker
+│       │   ├── converter.py        # AsciiDoc -> Markdown conversion
+│       │   ├── ingestion.py        # Shared incremental ingest orchestration
+│       │   ├── embedding_cache.py  # Persistent embedding cache sidecar
+│       │   ├── search_index.py     # SearchIndex Protocol, ScoredChunk, matches_filters
+│       │   ├── semantic_index.py   # FAISS-backed semantic index
+│       │   ├── bm25_index.py       # BM25 lexical index (German tokenizer)
+│       │   ├── hybrid_searcher.py  # Composes semantic + BM25 via RRF
+│       │   ├── usage.py            # Per-request usage collection + pricing
+│       │   └── request_store.py    # SQLite request log (best-effort)
 │       ├── backends/              # Interchangeable answer backends
 │       │   ├── protocol.py        # AnswerBackend Protocol + shared result builder
 │       │   ├── engine.py          # QAEngine: retrieve-then-answer
@@ -458,7 +474,8 @@ retrieval:
   top_k: 5                 # Number of chunks to retrieve
   mode: hybrid             # hybrid | semantic | bm25 (default: hybrid)
   rrf_k: 60                # RRF damping constant
-  prefetch_k: 20           # Per-retriever prefetch before fusion
+  prefetch_k: 20           # Per-retriever prefetch before fusion (default: 4 * top_k)
+  bm25_min_score_ratio: 0.5 # Drop BM25 hits below this fraction of the top score (0 disables)
   bm25:
     k1: 1.5
     b: 0.75
@@ -495,6 +512,11 @@ prompts:
     Answer:
 ```
 
+`prompts.user` is used by the `engine` backend as the prompt template and
+supports the `{question}` and `{context}` placeholders. The `agent` backend sends
+the question directly and uses only `prompts.system` (plus the MCP guidance
+addendum when MCP toolsets are mounted).
+
 ## Answer Backends
 
 Two interchangeable answer backends live under `src/docoracle/backends/`. Select one with
@@ -508,9 +530,10 @@ docoracle:
 
 - **`engine`** — deterministic retrieve-then-answer: one retrieval pass, one
   generation. This is the default and the fallback.
-- **`agent`** — a pydantic-ai agent with a retrieval tool (and a summarization
-  tool) that decides for itself whether to retrieve. Useful for multi-hop or
-  adaptive retrieval, at the cost of determinism and extra LLM calls.
+- **`agent`** — a pydantic-ai agent with retrieval, summarization, and
+  current-time tools that decides for itself whether to retrieve. Useful for
+  multi-hop or adaptive retrieval, at the cost of determinism and extra LLM
+  calls.
 
 ### Built-in agent tools
 
@@ -575,8 +598,9 @@ docoracle:
   invocation and are reused across requests; they are never opened per request.
 - **No runtime bundling**: stdio servers assume the host provides the runtime
   (e.g. `uvx`) and the server package. DocOracle does not install them.
-- **Engine unaffected**: `docoracle.backend: engine` ignores `mcp_servers`
-  entirely.
+- **Engine unaffected**: with `docoracle.backend: engine`, no MCP server is
+  contacted and no MCP toolsets are constructed. MCP entries are still validated
+  when configuration loads.
 - **Prompt guidance**: when at least one MCP toolset is enabled, the agent
   instructions state that the model may use the mounted tools and should
   reference external results with their URLs inline rather than expecting them
@@ -691,7 +715,7 @@ concepts, and the [browser session workflow](docs/concepts.md) — see
    - **Semantic**: embedding is compared via L2 nearest neighbor
    - **BM25**: the question is tokenized with the same German pipeline and scored
    - **Hybrid** (default): both paths run, fused via Reciprocal Rank Fusion
-4. **Provenance**: Each retrieved chunk records which retriever(s) found it (e.g. `{semantic: 1, bm25: 4}`) — surfaced in CLI `--show-context` output and the API `chunk_details` field
+4. **Provenance**: Each retrieved chunk records which retriever(s) found it (e.g. `{semantic: 1, bm25: 4}`) — surfaced in CLI `--show-context` output and in the API `source_details` field (each entry carries `sources`)
 5. **Answer**: Top-k chunks (after fusion) form the LLM context; provenance is excluded from the prompt
 6. **Citation**: Answers cite sources with compact labels such as `IT > Medien #fotografie`; resolved citations link to the published Antora page when `antora_site.url` is configured
 
@@ -707,14 +731,15 @@ concepts, and the [browser session workflow](docs/concepts.md) — see
   └── store_version.json  # generation ID of the last completed publication
 ```
 
-The data files are written atomically: each is staged in a temporary file in
-the same directory and swapped in with `os.replace`. `HybridSearcher.save()`
-writes `store_version.json` with a fresh random generation ID as the very last
-step, only after every data file is in place. A failed save removes its temp
-files and leaves the marker unchanged (or absent), so readers never observe a
-half-written store. Legacy stores without a marker still load normally.
+Each data file is written atomically: it is staged in a temporary file in the
+same directory and swapped in with `os.replace`. `HybridSearcher.save()` writes
+`store_version.json` with a fresh random generation ID as the very last step,
+only after every data file is in place. A failed save removes its temp files and
+leaves the marker unchanged (or absent), so the running server's marker-based
+freshness check never reloads a partially written store. Legacy stores without a
+marker still load normally.
 
-> **Breaking change**: prior versions stored only `metadata.pkl` + `index.faiss`. After upgrading, run `docoracle ingest --force` to populate the new layout.
+> **Breaking change**: prior versions stored only `metadata.pkl` + `index.faiss`. After upgrading, run `docoracle ingest` (add `--force` to bypass the embedding cache) to populate the new layout.
 
 ## Document Linking
 
@@ -741,10 +766,11 @@ internal link is still available as `link` for compatibility, and returned
 citations are resolved against both the compact label and the legacy internal
 link.
 
-In detail, `POST /ask` and `chunk_details` expose the resolved result as an
-additive `citation_details` list aligned with `citations` (each entry has
-`citation`, `label`, `link`, and `url`, with `label`/`link`/`url` null when
-unresolved). In the web UI, resolved citations render as clickable chips showing
+In detail, `POST /ask` exposes the resolved citations as an additive
+`citation_details` list aligned with `citations` (each entry has `citation`,
+`label`, `link`, and `url`, with `label`/`link`/`url` null when unresolved).
+The backend's internal `chunk_details` entries also include `citation_label`
+alongside the legacy `link`. In the web UI, resolved citations render as clickable chips showing
 the compact label when a published URL can be derived via `antora_site.url`;
 without a configured site URL they render as plain label text, and unresolved
 citations stay plain text.
