@@ -1,5 +1,6 @@
-/antora-docs
 /config.yaml
+/antora-docs
+/data
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
