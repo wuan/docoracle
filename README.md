@@ -556,6 +556,43 @@ docoracle:
 - **Engine unaffected**: `docoracle.backend: engine` ignores `mcp_servers`
   entirely.
 
+### Example: openHAB
+
+[openHAB](https://www.openhab.org/addons/integrations/mcp/) ships an MCP server
+add-on that exposes your smart home's items, things, and rules over streamable
+HTTP.
+
+1. Install the **Model Context Protocol (MCP) Server** add-on in openHAB
+   (**Settings → Add-on Store → System Integrations**). It listens on
+   `http://<your-openhab>:8080/mcp`.
+2. Create an API token in openHAB (**Profile → API Tokens**). The token starts
+   with `oh.`.
+3. Point DocOracle at it:
+
+```yaml
+docoracle:
+  backend: agent
+  agent:
+    mcp_servers:
+      - name: openhab
+        transport: streamable-http
+        url: http://openhab:8080/mcp
+        headers:
+          Authorization: ${OPENHAB_AUTH_HEADER}  # value: "Bearer oh.YOUR_TOKEN"
+```
+
+`.env`:
+
+```bash
+OPENHAB_AUTH_HEADER="Bearer oh.YOUR_TOKEN"
+```
+
+`${VAR}` substitution only applies when the entire value is `${VAR}`, so put
+the full `Bearer ...` value in the environment variable rather than writing
+`Bearer ${OPENHAB_API_TOKEN}` in the header. Use the endpoint reachable from
+the DocOracle host; for TLS with a self-signed certificate use `http://` on the
+LAN or configure the host to trust the certificate.
+
 ## Structured Outputs
 
 Answers are requested and validated through pydantic-ai's **native structured
