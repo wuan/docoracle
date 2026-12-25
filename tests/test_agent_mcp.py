@@ -220,10 +220,15 @@ def test_enabled_server_connect_failure_is_fail_fast() -> None:
     asyncio.run(run())
 
 
+def _agent_config() -> Config:
+    return Config(docoracle={"backend": "agent"})  # type: ignore[arg-type]
+
+
 def test_server_startup_fails_fast_and_serves_no_request() -> None:
     failing = _FailingEntryToolset("broken")
 
     with (
+        patch.object(server_main, "_get_config", return_value=_agent_config()),
         patch.object(server_main, "build_mcp_toolsets", return_value=[("broken", failing)]),
         pytest.raises(MCPConnectionError),
         TestClient(app) as client,
@@ -293,6 +298,7 @@ def test_existing_agent_behavior_without_mcp() -> None:
 def test_server_lifespan_connects_once_reused_across_requests() -> None:
     toolset = StubMCPToolset("s")
     with (
+        patch.object(server_main, "_get_config", return_value=_agent_config()),
         patch.object(server_main, "build_mcp_toolsets", return_value=[("s", toolset)]),
         TestClient(app) as client,
     ):
@@ -306,15 +312,78 @@ def test_server_lifespan_connects_once_reused_across_requests() -> None:
 
 
 def test_server_lifespan_without_servers_opens_nothing() -> None:
-    with TestClient(app) as client:
+    with (
+        patch.object(server_main, "_get_config", return_value=_agent_config()),
+        TestClient(app) as client,
+    ):
         assert server_main._mcp_manager is not None
         assert server_main._mcp_manager.toolsets == []
         assert client.get("/health").status_code == 200
 
 
+def test_server_lifespan_engine_backend_skips_mcp_configuration() -> None:
+    config = Config(
+        docoracle={
+            "backend": "engine",
+            "agent": {
+                "mcp_servers": [
+                    {
+                        "name": "unreachable",
+                        "transport": "streamable-http",
+                        "url": "https://unreachable.invalid/mcp",
+                    }
+                ]
+            },
+        }
+    )  # type: ignore[arg-type]
+    with (
+        patch.object(server_main, "_get_config", return_value=config),
+        patch.object(server_main, "build_mcp_toolsets") as build,
+        TestClient(app) as client,
+    ):
+        assert server_main._mcp_manager is None
+        assert client.get("/health").status_code == 200
+        build.assert_not_called()
+
+
 # =============================================================================
 # CLI lifecycle
 # =============================================================================
+
+
+class _SearchStore:
+    def load(self, path: str) -> bool:
+        return True
+
+    def __len__(self) -> int:
+        return 1
+
+    def search(self, **kwargs: Any) -> list[Any]:
+        return []
+
+
+class _SearchBackend:
+    default_mode = "hybrid"
+
+    def __init__(self, on_search: Any = None) -> None:
+        self.on_search = on_search
+
+    def get_related_chunks(
+        self, text: str, k: int = 5, collector: Any = None, **filters: Any
+    ) -> list[Any]:
+        if self.on_search is not None:
+            self.on_search()
+        return []
+
+
+def _cli_search(monkeypatch: Any, config: Config, backend: _SearchBackend) -> Any:
+    from docoracle import cli as cli_module
+
+    monkeypatch.setattr(cli_module, "_get_pydantic_config", lambda *a, **k: config)
+    monkeypatch.setattr(cli_module, "HybridSearcher", _SearchStore)
+    monkeypatch.setattr(cli_module, "StructuredLLMClient", lambda *a, **k: _StubLLM())
+    monkeypatch.setattr(cli_module, "create_answer_backend", lambda *a, **k: backend)
+    return CliRunner().invoke(cli_module.cli, ["--config", "unused.yaml", "search", "q"])
 
 
 def test_cli_no_servers_starts_without_connecting(monkeypatch) -> None:
@@ -328,20 +397,7 @@ def test_cli_no_servers_starts_without_connecting(monkeypatch) -> None:
 
     monkeypatch.setattr(cli_module, "build_mcp_toolsets", fake_build)
 
-    class _Store:
-        def load(self, path: str) -> bool:
-            return True
-
-        def __len__(self) -> int:
-            return 1
-
-        def search(self, **kwargs: Any) -> list[Any]:
-            return []
-
-    monkeypatch.setattr(cli_module, "HybridSearcher", _Store)
-    monkeypatch.setattr(cli_module, "StructuredLLMClient", lambda *a, **k: _StubLLM())
-
-    result = CliRunner().invoke(cli_module.cli, ["search", "q"])
+    result = _cli_search(monkeypatch, _agent_config(), _SearchBackend())
 
     assert result.exit_code == 0
     # No servers configured: the builder is called with an empty list and the
@@ -355,25 +411,45 @@ def test_cli_connections_last_for_invocation(monkeypatch) -> None:
     toolset = StubMCPToolset("s")
     monkeypatch.setattr(cli_module, "build_mcp_toolsets", lambda servers: [("s", toolset)])
 
-    class _Store:
-        def load(self, path: str) -> bool:
-            return True
+    def assert_connected() -> None:
+        # Inside the invocation the toolset is connected.
+        assert toolset.entered == 1
+        assert toolset.exited == 0
 
-        def __len__(self) -> int:
-            return 1
-
-        def search(self, **kwargs: Any) -> list[Any]:
-            # Inside the invocation the toolset is connected.
-            assert toolset.entered == 1
-            assert toolset.exited == 0
-            return []
-
-    monkeypatch.setattr(cli_module, "HybridSearcher", _Store)
-    monkeypatch.setattr(cli_module, "StructuredLLMClient", lambda *a, **k: _StubLLM())
-
-    result = CliRunner().invoke(cli_module.cli, ["search", "q"])
+    result = _cli_search(monkeypatch, _agent_config(), _SearchBackend(assert_connected))
 
     assert result.exit_code == 0
     # The connection is closed when the command finishes.
     assert toolset.entered == 1
     assert toolset.exited == 1
+
+
+def test_cli_engine_backend_skips_mcp_configuration(monkeypatch) -> None:
+    from docoracle import cli as cli_module
+
+    config = Config(
+        docoracle={
+            "backend": "engine",
+            "agent": {
+                "mcp_servers": [
+                    {
+                        "name": "unreachable",
+                        "transport": "streamable-http",
+                        "url": "https://unreachable.invalid/mcp",
+                    }
+                ]
+            },
+        }
+    )  # type: ignore[arg-type]
+    build_calls: list[Any] = []
+
+    def fake_build(servers: Any) -> list[Any]:
+        build_calls.append(servers)
+        return []
+
+    monkeypatch.setattr(cli_module, "build_mcp_toolsets", fake_build)
+
+    result = _cli_search(monkeypatch, config, _SearchBackend())
+
+    assert result.exit_code == 0
+    assert build_calls == []

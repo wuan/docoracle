@@ -81,6 +81,10 @@ async def lifespan(app: FastAPI):
     """
     global _mcp_manager
     config = _get_config()
+    if config.docoracle.backend != "agent":
+        _mcp_manager = None
+        yield
+        return
     manager = MCPToolsetManager(build_mcp_toolsets(config.docoracle.agent.mcp_servers))
     async with manager:
         _mcp_manager = manager

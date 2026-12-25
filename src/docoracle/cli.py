@@ -34,8 +34,11 @@ async def _run_with_mcp_lifecycle(
     """Run ``coro_factory(toolsets)`` with the MCP connections owned for the call.
 
     Enabled MCP servers are connected for the duration of the invocation and
-    closed afterward. With no servers configured this is a no-op.
+    closed afterward. With no servers configured or the engine backend active,
+    this is a no-op.
     """
+    if config.docoracle.backend != "agent":
+        return await coro_factory([])
     manager = MCPToolsetManager(build_mcp_toolsets(config.docoracle.agent.mcp_servers))
     async with manager:
         return await coro_factory(manager.toolsets)
