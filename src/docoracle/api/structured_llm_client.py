@@ -12,7 +12,8 @@ from typing import Any, cast
 
 import requests
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelRequest, ModelSettings
+from pydantic_ai import Agent, InstrumentationSettings, ModelRequest, ModelSettings
+from pydantic_ai.capabilities import Instrumentation
 from pydantic_ai.direct import (
     model_request,
     model_request_stream,
@@ -33,6 +34,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 
 from docoracle.core.config import Config, get_config, resolve_api_key
 from docoracle.core.llm_outputs import AnswerResponse
+from docoracle.core.tracing import configure_tracing, get_instrumentation_settings
 from docoracle.core.usage import (
     UsageCollector,
     record_embedding_usage,
@@ -75,6 +77,10 @@ class StructuredLLMClient:
         self.timeout = self.config.llm.timeout
         self.embedding_model = self.config.embedding.model
         self.rate_limit_delay = self.config.embedding.rate_limit_delay
+        configure_tracing(self.config.tracing)
+        self._instrumentation: InstrumentationSettings | bool = (
+            get_instrumentation_settings() or False
+        )
         # Cache for the lazily-built chat Model (see ``_resolve_model``).
         self._cached_model_key: str | None = None
         self._cached_model: Model | None = None
@@ -84,6 +90,15 @@ class StructuredLLMClient:
         self._cached_agent: Agent[Any, Any] | None = None
 
     # ------------------------------------------------------------------ helpers
+
+    def _resolve_instrumentation(self) -> InstrumentationSettings | bool:
+        """Return the pydantic-ai instrumentation setting for this client."""
+        instrumentation = getattr(self, "_instrumentation", None)
+        if instrumentation is None:
+            configure_tracing(self.config.tracing)
+            instrumentation = get_instrumentation_settings() or False
+            self._instrumentation = instrumentation
+        return instrumentation
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -163,6 +178,7 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+            instrument=self._resolve_instrumentation(),
         )
         record_model_usage(
             collector,
@@ -190,6 +206,7 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+            instrument=self._resolve_instrumentation(),
         )
         record_model_usage(
             collector,
@@ -217,10 +234,17 @@ class StructuredLLMClient:
         key = (model or self.config.generation.model, output_model, system)
         if key == self._cached_agent_key and self._cached_agent is not None:
             return self._cached_agent
+        settings = self._resolve_instrumentation()
+        capabilities = (
+            [Instrumentation(settings=settings)]
+            if isinstance(settings, InstrumentationSettings)
+            else None
+        )
         agent: Agent[Any, Any] = Agent(
             model=self._resolve_model(model),
             output_type=output_model,
             instructions=system or self.config.prompts.system,
+            capabilities=capabilities,
         )
         self._cached_agent_key = key
         self._cached_agent = agent
@@ -315,6 +339,7 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+            instrument=self._resolve_instrumentation(),
         ) as stream:
             for event in stream:
                 text = _event_to_text(event)
@@ -347,6 +372,7 @@ class StructuredLLMClient:
                 temperature if temperature is not None else self.config.generation.temperature,
                 max_tokens,
             ),
+            instrument=self._resolve_instrumentation(),
         ) as stream:
             async for event in stream:
                 text = _event_to_text(event)

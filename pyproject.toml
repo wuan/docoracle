@@ -29,6 +29,8 @@ dependencies = [
     "pydantic-ai>=2.0.0,<3.0",
     "genai-prices>=0.1.0",
     "tzdata>=2024.1",
+    "opentelemetry-sdk>=1.45.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.0",
 ]
 
 [project.scripts]

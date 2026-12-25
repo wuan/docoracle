@@ -24,7 +24,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic_ai import Agent, ModelRequestContext, ModelSettings, RunContext, Tool
-from pydantic_ai.capabilities import AbstractCapability, WrapToolExecuteHandler
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    Instrumentation,
+    WrapToolExecuteHandler,
+)
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.toolsets import AbstractToolset
@@ -36,6 +40,7 @@ from ..core.config import Config, get_config, resolve_api_key
 from ..core.hybrid_searcher import VALID_MODES
 from ..core.llm_outputs import AnswerResponse
 from ..core.search_index import ScoredChunk
+from ..core.tracing import configure_tracing, get_instrumentation_settings
 from ..core.usage import UsageCollector, record_model_usage
 from .protocol import build_answer_result, build_filters, dedupe_scored_chunks
 
@@ -378,6 +383,14 @@ class QAAgent:
         # built-ins; MCP toolsets are mounted alongside them and never replace them.
         self.mcp_toolsets: list[AbstractToolset[RetrievalState]] = list(toolsets or [])
         self.loop_guard = ToolLoopGuard()
+        configure_tracing(self.config.tracing)
+        tracing_settings = get_instrumentation_settings()
+        self.instrumentation: Instrumentation | None = (
+            Instrumentation(settings=tracing_settings) if tracing_settings is not None else None
+        )
+        capabilities: list[Any] = [self.loop_guard]
+        if self.instrumentation is not None:
+            capabilities.append(self.instrumentation)
         instructions = self.config.prompts.system
         if self.mcp_toolsets:
             instructions = f"{instructions}\n\n{MCP_TOOLS_INSTRUCTION}"
@@ -392,7 +405,7 @@ class QAAgent:
                 self.current_time_tool.as_tool(),
             ],
             toolsets=self.mcp_toolsets,
-            capabilities=[self.loop_guard],
+            capabilities=capabilities,
         )
 
     def _model_settings(self, temperature: float | None, max_tokens: int | None) -> ModelSettings:

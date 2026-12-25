@@ -26,6 +26,7 @@ from docoracle.core.ingestion import IngestionError, NoDocumentsError
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
 from docoracle.core.request_store import RequestStore
+from docoracle.core.tracing import configure_tracing, shutdown_tracing
 from docoracle.core.usage import (
     UsageCollector,
     UsageSummary,
@@ -86,17 +87,21 @@ async def lifespan(app: FastAPI):
     """
     global _mcp_manager
     config = _get_config()
-    if config.docoracle.backend != "agent":
-        _mcp_manager = None
-        yield
-        return
-    manager = MCPToolsetManager(build_mcp_toolsets(config.docoracle.agent.mcp_servers))
-    async with manager:
-        _mcp_manager = manager
-        try:
-            yield
-        finally:
+    configure_tracing(config.tracing)
+    try:
+        if config.docoracle.backend != "agent":
             _mcp_manager = None
+            yield
+            return
+        manager = MCPToolsetManager(build_mcp_toolsets(config.docoracle.agent.mcp_servers))
+        async with manager:
+            _mcp_manager = manager
+            try:
+                yield
+            finally:
+                _mcp_manager = None
+    finally:
+        shutdown_tracing()
 
 
 def _new_backend(searcher: HybridSearcher, config_path: str) -> AnswerBackend:

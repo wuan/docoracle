@@ -6,6 +6,7 @@ Supports loading from YAML files, environment variables, and provides defaults.
 
 import os
 from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -46,6 +47,53 @@ class RequestLogConfig(BaseModel):
     """Local SQLite request-log configuration."""
 
     path: str = Field("./data/requests.db", description="Path to the SQLite request log")
+
+
+class TracingConfig(BaseModel):
+    """Opt-in OpenTelemetry trace export configuration."""
+
+    enabled: bool = Field(False, description="Enable OTLP/HTTP trace export")
+    endpoint: str = Field(
+        "http://localhost:4318/v1/traces",
+        description="OTLP/HTTP traces endpoint (http or https URL with a host)",
+    )
+    service_name: str = Field(
+        "docoracle",
+        description="OpenTelemetry service.name resource attribute (non-empty)",
+    )
+    include_content: bool = Field(
+        False,
+        description=(
+            "Export prompts, completions, message history, tool arguments, and tool results. "
+            "Off by default to avoid leaking content to the collector."
+        ),
+    )
+    sample_ratio: float = Field(
+        1.0,
+        gt=0.0,
+        le=1.0,
+        description="Fraction of traces to sample, in (0, 1]; 1.0 exports every trace",
+    )
+
+    @field_validator("endpoint")
+    @classmethod
+    def _valid_endpoint(cls, value: str) -> str:
+        """Require an HTTP or HTTPS URL with a host."""
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(
+                f"Invalid tracing endpoint {value!r}: expected an http or https URL with a host"
+            )
+        return value
+
+    @field_validator("service_name")
+    @classmethod
+    def _valid_service_name(cls, value: str) -> str:
+        """Require a non-empty service name after stripping whitespace."""
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Invalid tracing service_name: must not be empty")
+        return stripped
 
 
 class SourcesConfig(BaseModel):
@@ -334,6 +382,7 @@ class Config(BaseModel):
     embedding: EmbeddingConfig = Field(default_factory=lambda: EmbeddingConfig())  # type: ignore[arg-type]
     vector_store: VectorStoreConfig = Field(default_factory=lambda: VectorStoreConfig())  # type: ignore[arg-type]
     request_log: RequestLogConfig = Field(default_factory=lambda: RequestLogConfig())  # type: ignore[arg-type]
+    tracing: TracingConfig = Field(default_factory=lambda: TracingConfig())  # type: ignore[arg-type]
     sources: SourcesConfig = Field(default_factory=lambda: SourcesConfig())  # type: ignore[arg-type]
     antora_site: AntoraSiteConfig = Field(default_factory=lambda: AntoraSiteConfig())  # type: ignore[arg-type]
     llm: LLMConfig = Field(default_factory=lambda: LLMConfig())  # type: ignore[arg-type]

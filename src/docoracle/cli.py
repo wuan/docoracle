@@ -21,6 +21,7 @@ from docoracle.core.loader import AntoraLoader
 from docoracle.core.models import Chunk, Document
 from docoracle.core.request_store import RequestStore
 from docoracle.core.search_index import ScoredChunk
+from docoracle.core.tracing import tracing_session
 from docoracle.core.usage import UsageCollector, UsageSummary, format_usage, summary_from_dict
 
 # Load environment variables from .env file
@@ -221,6 +222,7 @@ def ingest(
     """Ingest AsciiDoc modules into the hybrid store."""
     config_path = ctx.obj["config"]  # type: ignore[arg-type]
     pydantic_config = _get_pydantic_config(config_path)
+    ctx.with_resource(tracing_session(pydantic_config.tracing))
 
     antora_root = antora_root or pydantic_config.sources.antora_root
     store_path = pydantic_config.vector_store.path
@@ -345,6 +347,7 @@ def ask(
     """Ask a question about the documentation."""
     config_path = ctx.obj["config"]  # type: ignore[arg-type]
     pydantic_config = _get_pydantic_config(config_path)
+    ctx.with_resource(tracing_session(pydantic_config.tracing))
 
     store_path = pydantic_config.vector_store.path
 
@@ -472,6 +475,7 @@ def search(
     """Search for similar documentation chunks."""
     config_path = ctx.obj["config"]  # type: ignore[arg-type]
     pydantic_config = _get_pydantic_config(config_path)
+    ctx.with_resource(tracing_session(pydantic_config.tracing))
 
     store_path = pydantic_config.vector_store.path
 

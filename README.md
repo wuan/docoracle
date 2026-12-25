@@ -467,6 +467,56 @@ best-effort: write failures are logged and never fail the request. The schema
 is created lazily with `PRAGMA user_version = 1`, WAL mode, and a busy timeout
 for concurrent CLI/server writers.
 
+### Tracing Settings
+
+DocOracle can export OpenTelemetry traces for pydantic-ai agent runs, model
+requests, and tool executions (including MCP tools and retrieval/summarization
+LLM calls) over OTLP/HTTP to Grafana Tempo or any OpenTelemetry collector.
+Tracing is opt-in and disabled by default:
+
+```yaml
+tracing:
+  enabled: false                            # enable OTLP/HTTP trace export
+  endpoint: http://localhost:4318/v1/traces # OTLP/HTTP traces URL (http/https)
+  service_name: docoracle                   # service.name resource attribute
+  include_content: false                    # include prompts/answers/tool data
+  sample_ratio: 1.0                         # fraction of traces, in (0, 1]
+```
+
+- `endpoint` accepts an HTTP or HTTPS URL with a host. `${VAR}` resolution
+  works here like any other config value, so
+  `endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT}` can drive the endpoint from the
+  environment. Invalid URLs, an empty `service_name`, and a `sample_ratio`
+  outside `(0, 1]` fail configuration loading.
+- `include_content` defaults to `false`: spans then carry timing, model and
+  tool names, token usage, and status, but not prompts, completions, message
+  history, tool arguments, or tool results. Setting it to `true` explicitly
+  opts into exporting that content to the collector.
+- `sample_ratio` samples whole traces (`ParentBased(TraceIdRatioBased)`), so a
+  sampled trace keeps all of its parent/child spans together; `1.0` exports
+  every trace.
+
+Export is best-effort: with tracing disabled no tracer provider or exporter is
+created and no network activity occurs; with tracing enabled the exporter uses
+batched background export and errors are logged/dropped by the OpenTelemetry
+pipeline rather than failing ask, search, or ingest requests. The endpoint is
+not contacted at startup, so an unreachable collector does not prevent startup.
+
+Example for Grafana Tempo at `http://atlas:4318/v1/traces`:
+
+```yaml
+tracing:
+  enabled: true
+  endpoint: http://atlas:4318/v1/traces
+  service_name: docoracle
+```
+
+Tracing lifecycle: one tracer provider is created per process and reused by
+all agents and LLM clients. Pending spans are flushed and the provider is shut
+down on FastAPI server shutdown, at CLI exit, and by an `atexit` fallback.
+Tracing settings are read once at startup; changing them requires a process
+restart.
+
 ### Retrieval & Generation
 
 ```yaml
