@@ -604,9 +604,12 @@ docoracle:
   contacted and no MCP toolsets are constructed. MCP entries are still validated
   when configuration loads.
 - **Prompt guidance**: when at least one MCP toolset is enabled, the agent
-  instructions state that the model may use the mounted tools and should
-  reference external results with their URLs inline rather than expecting them
-  to resolve as documentation citation labels. With no MCP toolsets the
+  instructions state that the model may use the mounted tools, should discover
+  valid identifiers (such as device names) through the server's listing tool
+  and pass exact configured names rather than inferring them from hostnames or
+  documentation labels, and should reference external results with their URLs
+  inline rather than expecting them to resolve as documentation citation labels.
+  With no MCP toolsets the
   configured `prompts.system` is used unchanged. If your custom `prompts.system`
   forbids external sources (for example a “do not reference external sources”
   rule), remove that rule when enabling MCP web search; the guidance is appended

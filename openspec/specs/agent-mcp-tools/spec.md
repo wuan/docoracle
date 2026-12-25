@@ -162,14 +162,19 @@ be unchanged.
 ### Requirement: Agent guidance for mounted MCP tools
 
 When at least one MCP toolset is mounted, the agent instructions SHALL state that
-the model may use mounted tools and that external results are referenced with
-inline URLs. When no MCP toolset is mounted, the configured system prompt SHALL
-remain unchanged.
+the model may use mounted tools, that tools targeting named resources (such as a
+device) require discovering and passing exact configured identifiers from the
+server's listing tool rather than inferring them from hostnames or documentation
+labels, that an intended target is passed explicitly instead of relying on a
+tool's default target, and that external results are referenced with inline URLs.
+When no MCP toolset is mounted, the configured system prompt SHALL remain
+unchanged.
 
 #### Scenario: MCP tools are mounted
 - **WHEN** the agent is constructed with one or more enabled MCP toolsets
-- **THEN** its instructions permit using mounted tools and reference external
-  results with inline URLs
+- **THEN** its instructions permit using mounted tools, direct the model to use
+  exact configured resource identifiers and explicit targets, and reference
+  external results with inline URLs
 
 #### Scenario: No MCP tools are mounted
 - **WHEN** the agent is constructed with no MCP toolsets

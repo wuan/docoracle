@@ -49,7 +49,12 @@ _WEEKDAYS = (
 
 MCP_TOOLS_INSTRUCTION = (
     "You may also use the mounted tools (for example web search) to answer "
-    "questions. When you use external results, reference them with their URLs "
+    "questions. When calling a mounted tool that targets a named resource such as "
+    "a device, first discover the valid identifiers with the server's listing tool "
+    "(for example list_devices) and pass an exact configured name; never infer "
+    "identifiers from hostnames, URLs, or documentation labels. If a tool has a "
+    "default target, pass the intended target explicitly instead of relying on "
+    "the default. When you use external results, reference them with their URLs "
     "inline in the answer rather than expecting them to resolve as "
     "documentation citation labels."
 )

@@ -146,6 +146,10 @@ def test_instructions_include_mounted_tool_guidance_with_mcp_toolsets() -> None:
     assert instructions.startswith(qa.config.prompts.system)
     assert MCP_TOOLS_INSTRUCTION in instructions
     assert "mounted tools" in instructions
+    assert "list_devices" in instructions
+    assert "exact configured name" in instructions
+    assert "hostnames" in instructions
+    assert "default target" in instructions
     assert "URLs inline" in instructions
     assert "documentation citation labels" in instructions
 
