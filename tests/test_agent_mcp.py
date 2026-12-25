@@ -134,7 +134,11 @@ def _install_model(qa: QAAgent, *, call_tool: bool = True, tool_name: str = "ech
         _function_model(call_tool=call_tool, tool_name=tool_name),
         output_type=AnswerResponse,
         deps_type=RetrievalState,
-        tools=[qa.retrieval_tool.as_tool(), qa.summary_tool.as_tool()],
+        tools=[
+            qa.retrieval_tool.as_tool(),
+            qa.summary_tool.as_tool(),
+            qa.current_time_tool.as_tool(),
+        ],
         toolsets=qa.mcp_toolsets,
     )
 

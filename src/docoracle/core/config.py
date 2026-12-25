@@ -6,9 +6,10 @@ Supports loading from YAML files, environment variables, and provides defaults.
 
 import os
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # =============================================================================
 # CONFIGURATION MODELS
@@ -185,6 +186,13 @@ MCPServerConfig = Annotated[
 class AgentConfig(BaseModel):
     """Agent backend configuration."""
 
+    timezone: str = Field(
+        "UTC",
+        description=(
+            "IANA timezone name used by the agent's current-time tool "
+            "(e.g. 'Europe/Berlin'; defaults to 'UTC')."
+        ),
+    )
     mcp_servers: list[MCPServerConfig] = Field(
         default_factory=list,
         description=(
@@ -192,6 +200,19 @@ class AgentConfig(BaseModel):
             "'stdio' or 'streamable-http' and carries only that transport's fields."
         ),
     )
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        """Reject unknown IANA timezone names during configuration loading."""
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid timezone {value!r}: expected an IANA name such as "
+                "'UTC' or 'Europe/Berlin'"
+            ) from exc
+        return value
 
     @model_validator(mode="after")
     def _unique_server_names(self) -> "AgentConfig":
@@ -213,7 +234,7 @@ class DocOracleConfig(BaseModel):
     )
     agent: AgentConfig = Field(
         default_factory=lambda: AgentConfig(),  # type: ignore[arg-type]
-        description="Agent backend configuration (MCP servers)",
+        description="Agent backend configuration (timezone, MCP servers)",
     )
 
 

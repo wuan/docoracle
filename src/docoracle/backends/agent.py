@@ -16,9 +16,11 @@ state and callers can still report retrieval provenance.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from pydantic_ai import Agent, ModelSettings, RunContext, Tool
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
@@ -34,6 +36,23 @@ from ..core.usage import UsageCollector, record_model_usage
 from .protocol import build_answer_result, build_filters, dedupe_scored_chunks
 
 DEFAULT_TOP_K = 5
+
+_WEEKDAYS = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+
+MCP_TOOLS_INSTRUCTION = (
+    "You may also use the mounted tools (for example web search) to answer "
+    "questions. When you use external results, reference them with their URLs "
+    "inline in the answer rather than expecting them to resolve as "
+    "documentation citation labels."
+)
 
 
 @dataclass
@@ -176,6 +195,51 @@ class SummaryTool:
         return self.tool
 
 
+class CurrentTimeTool:
+    """Always-on tool that reports the current date and time in a configured timezone."""
+
+    def __init__(
+        self,
+        timezone: str = "UTC",
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.timezone = timezone
+        self._tz = ZoneInfo(timezone)
+        self._now = now or (lambda: datetime.now(UTC))
+        self.tool = Tool(self.get_current_time, name="get_current_time")
+
+    def get_current_time(self) -> str:
+        """Return the current local time in the configured timezone and in UTC.
+
+        Use this whenever the answer depends on the current date or time.
+
+        Returns:
+            The local datetime with timezone name, UTC offset, and weekday,
+            plus the corresponding UTC datetime.
+        """
+        instant = self._now()
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=UTC)
+        local = instant.astimezone(self._tz)
+        utc = instant.astimezone(UTC)
+        offset = local.utcoffset() or timedelta(0)
+        total_minutes = int(offset.total_seconds() // 60)
+        sign = "+" if total_minutes >= 0 else "-"
+        hours, minutes = divmod(abs(total_minutes), 60)
+        offset_label = f"{sign}{hours:02d}:{minutes:02d}"
+        return (
+            f"Local time: {local.isoformat()}\n"
+            f"Timezone: {self.timezone}\n"
+            f"UTC offset: {offset_label}\n"
+            f"Weekday: {_WEEKDAYS[local.weekday()]}\n"
+            f"UTC time: {utc.isoformat()}"
+        )
+
+    def as_tool(self) -> Tool[Any]:
+        """Return the pydantic-ai ``Tool`` instance."""
+        return self.tool
+
+
 class QAAgent:
     """Answer questions about documentation using a tool-using pydantic-ai agent.
 
@@ -216,21 +280,29 @@ class QAAgent:
 
         self.retrieval_tool = RetrievalTool(searcher, self.llm_client, mode=self.default_mode)
         self.summary_tool = SummaryTool(self.llm_client)
+        self.current_time_tool = CurrentTimeTool(self.config.docoracle.agent.timezone)
 
         model = build_chat_model(
             self.config.generation.model,
             self.config.llm.api_url,
             resolve_api_key(self.config),
         )
-        # The retrieval and summary tools are always-on internal built-ins; MCP
-        # toolsets are mounted alongside them and never replace them.
+        # The retrieval, summary, and current-time tools are always-on internal
+        # built-ins; MCP toolsets are mounted alongside them and never replace them.
         self.mcp_toolsets: list[AbstractToolset[RetrievalState]] = list(toolsets or [])
+        instructions = self.config.prompts.system
+        if self.mcp_toolsets:
+            instructions = f"{instructions}\n\n{MCP_TOOLS_INSTRUCTION}"
         self.agent: Agent[RetrievalState, AnswerResponse] = Agent(
             model=model,
             output_type=AnswerResponse,
             deps_type=RetrievalState,
-            instructions=self.config.prompts.system,
-            tools=[self.retrieval_tool.as_tool(), self.summary_tool.as_tool()],
+            instructions=instructions,
+            tools=[
+                self.retrieval_tool.as_tool(),
+                self.summary_tool.as_tool(),
+                self.current_time_tool.as_tool(),
+            ],
             toolsets=self.mcp_toolsets,
         )
 

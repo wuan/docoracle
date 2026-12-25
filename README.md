@@ -512,6 +512,27 @@ docoracle:
   tool) that decides for itself whether to retrieve. Useful for multi-hop or
   adaptive retrieval, at the cost of determinism and extra LLM calls.
 
+### Built-in agent tools
+
+The `agent` backend always mounts three built-in tools: `retrieve_documents`,
+`summarize`, and `get_current_time`. The current-time tool cannot be disabled
+(it is mounted with or without MCP servers) and reports the current date and
+time in the configured IANA timezone — including the zoned ISO datetime,
+timezone name, UTC offset, weekday, and corresponding UTC time.
+
+```yaml
+docoracle:
+  backend: agent
+  agent:
+    timezone: Europe/Berlin  # IANA timezone name; defaults to UTC
+```
+
+`docoracle.agent.timezone` defaults to `UTC`, so answers do not depend on the
+host or container timezone. Set it to an IANA name such as `Europe/Berlin` for
+local time; values are validated when configuration loads and an unknown name
+fails with an error naming the value. The engine backend ignores this setting
+and mounts no tools.
+
 ### MCP tools
 
 Under the `agent` backend you can expose tools from external
@@ -556,6 +577,48 @@ docoracle:
   (e.g. `uvx`) and the server package. DocOracle does not install them.
 - **Engine unaffected**: `docoracle.backend: engine` ignores `mcp_servers`
   entirely.
+- **Prompt guidance**: when at least one MCP toolset is enabled, the agent
+  instructions state that the model may use the mounted tools and should
+  reference external results with their URLs inline rather than expecting them
+  to resolve as documentation citation labels. With no MCP toolsets the
+  configured `prompts.system` is used unchanged. If your custom `prompts.system`
+  forbids external sources (for example a “do not reference external sources”
+  rule), remove that rule when enabling MCP web search; the guidance is appended
+  to your prompt, not a replacement for it.
+
+### Example: Brave Search (MCP web search)
+
+[Brave Search MCP Server](https://www.npmjs.com/package/@brave/brave-search-mcp-server)
+exposes web search over MCP `stdio`. Prerequisites: **Node.js** (so `npx` is
+available on the host) and a **Brave Search API key** from
+<https://brave.com/search/api/>. DocOracle does not install the Node.js runtime
+or the server package.
+
+```yaml
+docoracle:
+  backend: agent
+  agent:
+    timezone: Europe/Berlin
+    mcp_servers:
+      - name: brave_search
+        transport: stdio
+        command: npx
+        args: ["-y", "@brave/brave-search-mcp-server"]
+        env:
+          BRAVE_API_KEY: ${BRAVE_API_KEY}
+```
+
+`.env`:
+
+```bash
+BRAVE_API_KEY=your-brave-search-api-key
+```
+
+The same example is present (disabled) in `config.yaml`; enable the entry and
+switch `backend` to `agent` after installing Node.js and setting
+`BRAVE_API_KEY`. Search remains MCP-provided — DocOracle adds no built-in search
+client or credentials. If a custom `prompts.system` forbids external sources,
+remove that rule when enabling web search.
 
 ### Example: openHAB
 
