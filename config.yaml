@@ -1,0 +1,123 @@
+embedding:
+  model: mistral-embed
+  api_key: ${LLM_API_KEY}
+  # chunk_size / chunk_overlap are measured in BPE tokens (tiktoken
+  # cl100k_base), not words. 512 tokens is roughly 350-400 English words or
+  # 250-300 German words.
+  chunk_size: 512
+  chunk_overlap: 50
+
+vector_store:
+  type: faiss
+  path: ./data/vectorstore
+
+sources:
+  antora_root: ./antora-docs
+
+antora_site:
+  # Base URL of the published Antora site. Source citations in responses link
+  # to pages on this site. Leave empty to disable link generation.
+  url: https://doc.tryb.de
+
+# Opt-in OpenTelemetry trace export (OTLP/HTTP), e.g. to Grafana Tempo.
+# Disabled by default; leave commented out for no tracing or network activity.
+# tracing:
+#   enabled: false
+#   endpoint: http://localhost:4318/v1/traces  # ${VAR} is resolved too
+#   service_name: docoracle
+#   include_content: false                     # true exports prompts/answers/tool data
+#   sample_ratio: 1.0                          # fraction of traces, in (0, 1]
+
+llm:
+  api_url: https://api.mistral.ai/v1
+  timeout: 120
+
+retrieval:
+  top_k: 5
+  # hybrid: fuse semantic + BM25 via RRF (default)
+  # semantic: embedding-only retrieval
+  # bm25: lexical-only retrieval
+  mode: hybrid
+  # Damping constant for Reciprocal Rank Fusion. 60 is the literature
+  # default and rarely needs tuning.
+  rrf_k: 60
+  # How many results each retriever returns before fusion. Defaults to
+  # 4 * top_k when unset. Larger values give the fusion step more
+  # candidates to work with at the cost of slightly more work per query.
+  prefetch_k: 20
+  bm25:
+    # Standard BM25 hyperparameters.
+    k1: 1.5
+    b: 0.75
+    # Snowball stemmer language. "german" matches the project's German
+    # documentation. Set to "none" to disable stemming entirely.
+    stemming: german
+    stopwords: true
+    min_token_length: 2
+
+generation:
+  model: mistral-small-latest
+  temperature: 0.3
+  max_context_length: 4000
+
+prompts:
+  system: |
+    You are an expert assistant answering questions about technical documentation.
+
+    You will be given:
+    1. A QUESTION that you need to answer
+    2. CONTEXT from relevant documentation
+
+    Your task:
+    - Answer the QUESTION using only the information from the CONTEXT
+    - Be concise and accurate
+    - If the CONTEXT doesn't contain enough information, say "I don't know" or "The documentation doesn't provide this information"
+    - Cite specific sections from the CONTEXT when possible
+    - Format code examples properly using backticks
+    - Use markdown formatting for clarity
+
+    Do NOT:
+    - Make up information not in the CONTEXT
+    - Reference external sources
+    - Add disclaimers or apologies
+
+  user: |
+    QUESTION: {question}
+
+    CONTEXT:
+    {context}
+
+    Answer the question based only on the context above.
+
+docoracle:
+  # Answer backend: engine (deterministic, default) or agent (tool-using).
+  backend: engine
+  agent:
+    # IANA timezone name used by the agent's always-on get_current_time tool
+    # (which also reports UTC). Defaults to UTC; set e.g. Europe/Berlin for
+    # local time. Invalid names fail configuration loading.
+    timezone: UTC
+    # Per-run safety limits (agent backend). They stop the agent from looping
+    # on repeated tool calls. Both must be positive integers; defaults are 12
+    # model requests and 10 successful tool calls.
+    max_requests: 12
+    max_tool_calls: 10
+    # MCP servers add tools to the agent backend alongside its built-in
+    # retrieval, summarization, and current-time tools. Enabled servers connect
+    # at startup and their metadata (server info, instructions, model-visible
+    # tools) is snapshotted for routing. Before each question a classifier mounts
+    # only servers whose tools clearly match an action or live-data request;
+    # documentation/configuration questions, uncertain matches, or routing
+    # failures fall back to document search with no MCP tools mounted.
+    # Example: Brave Search over stdio. Requires Node.js (for npx) and a Brave
+    # Search API key in BRAVE_API_KEY. Uncomment to use (with backend: agent).
+    # With a custom prompts.system that forbids external sources, remove that
+    # rule when enabling web search: DocOracle appends mounted-tool guidance
+    # but does not rewrite your prompt.
+    # mcp_servers:
+    #   - name: brave_search
+    #     transport: stdio
+    #     command: npx
+    #     args: ["-y", "@brave/brave-search-mcp-server"]
+    #     env:
+    #       BRAVE_API_KEY: ${BRAVE_API_KEY}
