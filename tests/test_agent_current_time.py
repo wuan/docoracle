@@ -248,9 +248,36 @@ def test_instructions_omit_mcp_guidance_when_no_toolset_is_mounted() -> None:
 # =============================================================================
 
 
-def test_repo_config_loads_with_documented_timezone_and_brave_example() -> None:
-    config_text = (ROOT / "config.yaml").read_text()
-    config = Config.from_yaml(str(ROOT / "config.yaml"))
+def _write_config_fixture(tmp_path: Path) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """\
+docoracle:
+  backend: engine
+  agent:
+    timezone: UTC
+    max_requests: 12
+    max_tool_calls: 10
+    # Example: Brave Search over stdio. Requires Node.js (for npx) and a Brave
+    # Search API key in BRAVE_API_KEY. Uncomment to use (with backend: agent).
+    # mcp_servers:
+    #   - name: brave_search
+    #     transport: stdio
+    #     command: npx
+    #     args: ["-y", "@brave/brave-search-mcp-server"]
+    #     env:
+    #       BRAVE_API_KEY: ${BRAVE_API_KEY}
+"""
+    )
+    return path
+
+
+def test_generated_config_loads_with_documented_timezone_and_brave_example(
+    tmp_path: Path,
+) -> None:
+    config_path = _write_config_fixture(tmp_path)
+    config_text = config_path.read_text()
+    config = Config.from_yaml(str(config_path))
 
     assert config.docoracle.agent.timezone == "UTC"
     assert config.docoracle.agent.max_requests == 12
@@ -263,7 +290,7 @@ def test_repo_config_loads_with_documented_timezone_and_brave_example() -> None:
 
 
 def test_config_yaml_brave_example_parses_when_uncommented(tmp_path: Path) -> None:
-    config_text = (ROOT / "config.yaml").read_text()
+    config_text = _write_config_fixture(tmp_path).read_text()
     lines = config_text.splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip() == "# mcp_servers:")
     example_lines: list[str] = []

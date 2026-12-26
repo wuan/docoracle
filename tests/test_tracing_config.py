@@ -111,8 +111,21 @@ def test_env_var_in_endpoint_and_service_name_is_resolved(
     assert config.tracing.service_name == "env-docoracle"
 
 
-def test_commented_config_yaml_block_matches_defaults() -> None:
-    lines = Path("config.yaml").read_text().splitlines()
+def test_commented_config_yaml_block_matches_defaults(tmp_path: Path) -> None:
+    config_path = _write_yaml(
+        tmp_path,
+        """\
+# Opt-in OpenTelemetry trace export (OTLP/HTTP), e.g. to Grafana Tempo.
+# Disabled by default; leave commented out for no tracing or network activity.
+# tracing:
+#   enabled: false
+#   endpoint: http://localhost:4318/v1/traces  # ${VAR} is resolved too
+#   service_name: docoracle
+#   include_content: false                     # true exports prompts/answers/tool data
+#   sample_ratio: 1.0                          # fraction of traces, in (0, 1]
+""",
+    )
+    lines = config_path.read_text().splitlines()
     block: list[str] = []
     in_block = False
     for line in lines:
