@@ -14,6 +14,7 @@ from evals.mcp_routing.runner import (
     render_report,
     resolve_threshold,
     run_evaluation,
+    write_github_summary,
 )
 
 REPORT_KEY: pytest.StashKey[EvalReport] = pytest.StashKey()
@@ -31,6 +32,7 @@ def eval_report(pytestconfig: pytest.Config) -> EvalReport:
         load_dataset(),
         model_name=config.generation.model,
         threshold=resolve_threshold(),
+        api_url=config.llm.api_url,
     )
     pytestconfig.stash[REPORT_KEY] = report
     return report
@@ -46,3 +48,10 @@ def pytest_terminal_summary(
         return
     terminalreporter.write_sep("=", "MCP routing evaluation report")
     terminalreporter.write_line(render_report(report))
+    try:
+        wrote_summary = write_github_summary(report)
+    except OSError as exc:
+        terminalreporter.write_line(f"Failed to write GitHub step summary: {exc}")
+    else:
+        if wrote_summary:
+            terminalreporter.write_line("GitHub step summary written.")

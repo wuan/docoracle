@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from docoracle.backends.mcp import MCPRoutingCatalog
 from docoracle.backends.routing import MCPRoutingClassifier, RoutingDecision
 from docoracle.core.config import Config
-from docoracle.core.usage import UsageCollector
+from docoracle.core.usage import UsageCollector, UsageSummary, format_usage
 
 from .cases import (
     NEGATIVE_CATEGORIES,
@@ -22,6 +24,7 @@ from .cases import (
 
 DEFAULT_POSITIVE_THRESHOLD = 0.90
 THRESHOLD_ENV_VAR = "MCP_ROUTING_EVAL_THRESHOLD"
+GITHUB_STEP_SUMMARY_ENV_VAR = "GITHUB_STEP_SUMMARY"
 
 Outcome = Literal["exact", "false_positive", "miss"]
 
@@ -31,7 +34,12 @@ class RoutingClassifier(Protocol):
 
     rationale: str | None
 
-    def select(self, question: str, catalog: MCPRoutingCatalog) -> list[str]: ...
+    def select(
+        self,
+        question: str,
+        catalog: MCPRoutingCatalog,
+        collector: UsageCollector | None = None,
+    ) -> list[str]: ...
 
 
 class RecordingRoutingClassifier(MCPRoutingClassifier):
@@ -84,6 +92,8 @@ class EvalReport:
     positive_exact: int
     positive_total: int
     negative_total: int
+    usage: UsageSummary = field(default_factory=UsageSummary)
+    api_url: str | None = None
 
     @property
     def positive_exact_rate(self) -> float:
@@ -141,6 +151,9 @@ def build_report(
     model: str,
     threshold: float,
     results: tuple[CaseResult, ...],
+    *,
+    usage: UsageSummary | None = None,
+    api_url: str | None = None,
 ) -> EvalReport:
     """Aggregate case results into per-category and overall gates."""
     categories: dict[str, CategorySummary] = {}
@@ -166,6 +179,8 @@ def build_report(
         positive_exact=sum(1 for result in positive_results if result.outcome == "exact"),
         positive_total=len(positive_results),
         negative_total=len(negative_results),
+        usage=usage if usage is not None else UsageSummary(),
+        api_url=api_url,
     )
 
 
@@ -175,14 +190,22 @@ def run_evaluation(
     *,
     model_name: str,
     threshold: float,
+    api_url: str | None = None,
 ) -> EvalReport:
     """Run every case once through ``classifier`` and score the results."""
     results: list[CaseResult] = []
+    collector = UsageCollector()
     for case in dataset.cases:
         catalog = dataset.catalogs[case.catalog_name]
-        selected = classifier.select(case.question, catalog)
+        selected = classifier.select(case.question, catalog, collector)
         results.append(score_case(case, selected, classifier.rationale))
-    return build_report(model_name, threshold, tuple(results))
+    return build_report(
+        model_name,
+        threshold,
+        tuple(results),
+        usage=collector.summary,
+        api_url=api_url,
+    )
 
 
 def _format_ids(ids: Sequence[str]) -> str:
@@ -197,6 +220,7 @@ def render_report(report: EvalReport) -> str:
         f"Positive exact matches: {report.positive_exact}/{report.positive_total} "
         f"({report.positive_exact_rate:.1%})",
         f"Negative false positives: {len(report.false_positives)}/{report.negative_total}",
+        format_usage(report.usage),
         "",
         "Per-case results:",
     ]
@@ -227,3 +251,120 @@ def render_report(report: EvalReport) -> str:
             f"is below threshold {report.threshold:.1%}"
         )
     return "\n".join(lines)
+
+
+def _format_cost(cost: Decimal | None) -> str:
+    if cost is None:
+        return "unknown (pricing unavailable)"
+    return f"${cost:.6f}"
+
+
+def _markdown_cell(value: str) -> str:
+    collapsed = " ".join(value.splitlines())
+    return collapsed.replace("\\", "\\\\").replace("|", "\\|").strip()
+
+
+def render_github_summary(report: EvalReport) -> str:
+    """Render the evaluation report as Markdown for GitHub Actions."""
+    lines = [
+        "## MCP routing evaluation",
+        "",
+        f"**Result:** {'PASS' if report.passed else 'FAIL'}",
+        "",
+        "| Metric | Value |",
+        "| --- | --- |",
+        f"| Model | `{_markdown_cell(report.model)}` |",
+    ]
+    if report.api_url:
+        lines.append(f"| API endpoint | `{_markdown_cell(report.api_url)}` |")
+    lines.extend(
+        [
+            f"| Threshold | {report.threshold:.1%} |",
+            f"| Positive exact matches | {report.positive_exact}/{report.positive_total} "
+            f"({report.positive_exact_rate:.1%}) |",
+            f"| Negative false positives | {len(report.false_positives)}/{report.negative_total} |",
+            "",
+            "### Token usage and pricing",
+            "",
+            "| Usage | Value |",
+            "| --- | ---: |",
+            f"| Input tokens | {report.usage.input_tokens:,} |",
+            f"| Output tokens | {report.usage.output_tokens:,} |",
+            f"| Cache read tokens | {report.usage.cache_read_tokens:,} |",
+            f"| Cache write tokens | {report.usage.cache_write_tokens:,} |",
+            f"| Embedding tokens | {report.usage.embedding_tokens:,} |",
+            f"| Requests | {report.usage.requests_count:,} |",
+            f"| Tool calls | {report.usage.tool_calls:,} |",
+            f"| Estimated cost (USD) | {_format_cost(report.usage.cost_usd)} |",
+            "",
+            "Pricing is estimated with `genai-prices` from provider/model pricing data; "
+            "it is reported as unknown when pricing is unavailable.",
+            "",
+            "### Categories",
+            "",
+            "| Category | Total | Exact | False positives | Misses |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for category, summary in report.categories.items():
+        lines.append(
+            f"| {category} | {summary.total} | {summary.exact} | "
+            f"{summary.false_positives} | {summary.misses} |"
+        )
+
+    failures = [result for result in report.results if result.outcome != "exact"]
+    if failures:
+        lines.extend(["", "### Failures", ""])
+        for result in failures:
+            lines.append(
+                f"- **{_markdown_cell(result.case.id)}** ({result.case.category}): {result.outcome}"
+            )
+            lines.append(f"  - Question: {_markdown_cell(result.case.question)}")
+            lines.append(
+                f"  - Expected: {_format_ids(result.case.expected_server_ids)}; "
+                f"selected: {_format_ids(result.selected_server_ids)}"
+            )
+            if result.rationale:
+                lines.append(f"  - Rationale: {_markdown_cell(result.rationale)}")
+
+    lines.extend(
+        [
+            "",
+            "<details>",
+            f"<summary>Per-case results ({len(report.results)})</summary>",
+            "",
+            "| Category | Case | Outcome | Expected | Selected | Question | Rationale |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for result in report.results:
+        rationale = _markdown_cell(result.rationale) if result.rationale else "(none)"
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    result.case.category,
+                    _markdown_cell(result.case.id),
+                    result.outcome,
+                    _markdown_cell(_format_ids(result.case.expected_server_ids)),
+                    _markdown_cell(_format_ids(result.selected_server_ids)),
+                    _markdown_cell(result.case.question),
+                    rationale,
+                ]
+            )
+            + " |"
+        )
+    lines.extend(["", "</details>"])
+    return "\n".join(lines)
+
+
+def write_github_summary(report: EvalReport, path: str | Path | None = None) -> bool:
+    """Append the Markdown report to the GitHub step summary when configured."""
+    raw_path = path if path is not None else os.environ.get(GITHUB_STEP_SUMMARY_ENV_VAR)
+    if raw_path is None or not str(raw_path).strip():
+        return False
+    target = Path(raw_path)
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(render_github_summary(report))
+        handle.write("\n")
+    return True

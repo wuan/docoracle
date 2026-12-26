@@ -969,11 +969,14 @@ pytest evals/
 
 The run prints each case's question, expected and selected server ids, and
 classifier rationale, plus per-category exact/false-positive/miss counts and
-the resolved generation model name. Documentation/configuration, uncertain,
-and adversarial cases require zero false positives (any selected server fails
-the run). Positive cases must exactly match the expected server ids at a rate
-of at least `0.90`; override the threshold with
-`MCP_ROUTING_EVAL_THRESHOLD` (a number between `0` and `1`):
+the resolved generation model name. In GitHub Actions, it also writes a
+Markdown report to the job's step summary with the same results, token usage,
+request counts, and estimated USD cost (or `unknown` when pricing is
+unavailable). Documentation/configuration, uncertain, and adversarial cases
+require zero false positives (any selected server fails the run). Positive
+cases must exactly match the expected server ids at a rate of at least `0.90`;
+override the threshold with `MCP_ROUTING_EVAL_THRESHOLD` (a number between `0`
+and `1`):
 
 ```bash
 MCP_ROUTING_EVAL_THRESHOLD=0.95 pytest evals/
