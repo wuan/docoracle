@@ -912,6 +912,38 @@ ruff format src/ tests/
 basedpyright src/
 ```
 
+### MCP routing evaluations
+
+The live routing evaluation suite lives in the top-level `evals/` directory
+(`evals/mcp_routing/`). It checks the real `MCPRoutingClassifier` against
+curated English and German questions and fixture MCP catalogs using the
+configured production generation model and routing instructions. It opens no
+MCP server connections and calls no MCP tools.
+
+The evaluation suite is separate from the default unit tests: bare `pytest`
+only collects `tests/`. Run the suite explicitly with an `LLM_API_KEY` set (for
+example in `.env`):
+
+```bash
+pytest evals/
+```
+
+The run prints each case's question, expected and selected server ids, and
+classifier rationale, plus per-category exact/false-positive/miss counts and
+the resolved generation model name. Documentation/configuration, uncertain,
+and adversarial cases require zero false positives (any selected server fails
+the run). Positive cases must exactly match the expected server ids at a rate
+of at least `0.90`; override the threshold with
+`MCP_ROUTING_EVAL_THRESHOLD` (a number between `0` and `1`):
+
+```bash
+MCP_ROUTING_EVAL_THRESHOLD=0.95 pytest evals/
+```
+
+CI runs the evaluation suite only on pushes to `main`, never on pull requests,
+using the `LLM_API_KEY` repository secret. A missing secret fails the
+`routing-eval` job with an explicit configuration error.
+
 ## License
 
 MIT License
