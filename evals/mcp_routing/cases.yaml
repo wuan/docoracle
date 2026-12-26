@@ -319,83 +319,161 @@ catalogs:
         instructions: >-
           This MCP server provides access to an openHAB smart home system.
 
-          Start by calling get_semantic_model to understand the home layout (rooms, equipment, controllable devices).
-          Use search_items to find specific items by name or type. Use get_item for details on specific items.
-          Use set_item(action='command') to control devices (ON/OFF, dimmer levels, etc); use set_item(action='state')
-          to push a sensor reading or seed a state without dispatching to the binding. Item names are case-sensitive and must match exactly.
+          Start by calling get_semantic_model to understand the home layout (rooms, equipment,
+          controllable devices). Use search_items to find specific items by name or type. Use
+          get_item for details on specific items. Use set_item(action='command') to control
+          devices (ON/OFF, dimmer levels, etc); use set_item(action='state') to push a sensor
+          reading or seed a state without dispatching to the binding. Item names are case-
+          sensitive and must match exactly.
 
-          Use manage_item to add, modify, or remove items. Use manage_link to list, wire, or remove item-channel links.
+          Use manage_item to add, modify, or remove items (action='create'|'update'|'delete'). Use
+          manage_link to list, wire, or remove item-channel links
+          (action='get'|'create'|'delete').
 
-          Use create_rule to set up automations, scheduled tasks, or reminders. If the user says 'create a rule' or implies
-          a persistent automation, use recurring triggers. For relative one-shots ('in 5 minutes'), use a datetime trigger
-          plus a notification action. To monitor items for changes, call watch_items(action='start', itemNames=[...]).
-          'What is the state of my home right now?' -> get_home_status.
+          Use create_rule to set up automations. If the user says 'create a rule' or implies a
+          persistent automation, use recurring triggers (time_of_day, cron, item_state_change).
+          Only use 'datetime' (one-shot) when the user explicitly wants a one-time action on a
+          specific date (e.g. 'at 3pm today'). Use update_rule to modify a rule's name,
+          description, tags, or actions without recreating it. List rules you created with
+          get_rules(tag='MCP'). Remove them with manage_rule(action='remove').
+
+          If the user cancels, reverses, or says 'never mind' about an automation you just
+          scheduled (e.g. 'don't turn the lights off at 7 after all'), call
+          manage_rule(action='remove') with the ruleUID from your earlier create_rule response.
+          Remember: you received the ruleUID when you created the rule — use it to cancel. Never
+          leave dangling one-shot rules when the user has changed their mind. If you've lost track
+          of the UID, call get_rules(tag='MCP-oneshot') to find pending one-shots by name.
+
+          To monitor items for changes, call watch_items(action='start', itemNames=[...]) with the
+          item names you care about. Then when the user asks 'did anything happen' or 'what
+          changed', call get_events to retrieve the buffered list of state changes since your last
+          check. Stop with watch_items(action='stop') (omit itemNames to stop everything). This is
+          the recommended way to handle 'let me know when X happens' requests. (Advanced clients
+          can also use resources/subscribe on 'openhab://item/<name>' for push notifications.)
+
+          Common patterns the user often asks for:
+          - 'Remind me to do X in N minutes' or 'notify me at TIME': create_rule with a   datetime
+          trigger (use a relative offset like '+5m' or '+2h' for relative requests;   the server
+          resolves it against its own clock) plus a notification action. The   notification should
+          include proactive actionButtons for the likely responses   (the affirmative action AND
+          its opposite — see create_rule's actions schema).
+          - 'Notify me when X happens' (event-driven): create_rule with an   item_state_change or
+          item_command trigger plus a notification action.
+          - 'Every day at TIME do X' / 'on weekdays at TIME do X': create_rule with a
+          time_of_day or cron trigger; add a day_of_week or ephemeris condition to   scope it
+          (weekdays, weekends, holidays).
+          - 'Only do X if Y is also true': add a conditions array (item_state,   time_of_day,
+          etc.) to the rule.
+          - 'Watch X for changes during this chat': watch_items(action='start',   itemNames=[...])
+          now, get_events later in the same conversation.
+          - 'What is the state of my home right now?': get_home_status.
         tools:
           - name: get_semantic_model
             description: >-
-              Retrieve the semantic model of the smart home. Returns a hierarchical view of locations
-              (rooms/floors/buildings), the equipment in each location (lights, sensors, appliances),
-              and the controllable points on each equipment (switches, dimmers, measurements). Call this
-              first to understand the home layout and find the correct item names for controlling devices.
+              Retrieve the semantic model of the smart home. Returns a hierarchical view of
+              locations (rooms/floors/buildings), the equipment in each location (lights, sensors,
+              appliances), and the controllable points on each equipment (switches, dimmers,
+              measurements). Call this first to understand the home layout and find the correct
+              item names for controlling devices.
           - name: search_items
             description: >-
-              Search for items by name, label, synonyms, type, tags, or group membership. Returns matching
-              items ranked by relevance with their current state. Use this when you need to find specific
-              items or don't know the exact item name.
+              Search for items by name, label, synonyms, type, tags, or group membership. Returns
+              matching items ranked by relevance with their current state. Use this when you need
+              to find specific items or don't know the exact item name.
           - name: get_item
-            description: Get the current state and details of one or more items by their exact item names.
-          - name: set_item
             description: >-
-              Change an item's value. Action-dispatched: action='command' sends a command through the
-              binding to control the physical device - use this for normal device control (turn on/off,
-              dim, open/close, set values). action='state' posts a state-update event for the item directly.
-              Accepted values by item type: Switch: ON, OFF; Dimmer: ON, OFF, INCREASE, DECREASE, or
-              0-100 (percent); Color: ON, OFF, INCREASE, DECREASE, brightness, or "H,S,B" triple;
-              Rollershutter: UP, DOWN, STOP, MOVE, or 0-100 (percent position); Number: any decimal;
-              String: any text value; DateTime: ISO-8601 datetime; Contact: OPEN, CLOSED; Player: PLAY,
-              PAUSE, NEXT, PREVIOUS, REWIND, FASTFORWARD. Use get_item first if you're not sure of an
-              item's type.
-          - name: create_rule
-            description: >-
-              Create an automation rule, scheduled task, or reminder. Use this whenever the user asks to
-              'remind me to X', 'notify me later', 'in N seconds/minutes/hours', 'at TIME', 'every day at X',
-              'when X happens, do Y', or any other persistent/scheduled automation. Actions can be item
-              commands, item state updates, notifications, or rule orchestration.
-          - name: get_home_status
-            description: >-
-              Get a comprehensive snapshot of the home's current state. Returns security status (open
-              doors/windows), active lights by room, climate readings (temperature/humidity), device health
-              (offline things), and energy data. Use this when the user asks about the overall status of
-              their home or wants a summary.
-          - name: watch_items
-            description: >-
-              Start or stop watching items for state changes in this session. Use action='start' with
-              itemNames when the user says things like 'let me know if X changes' or 'watch the garage door'.
-          - name: get_system_info
-            description: >-
-              Get openHAB system information: version, item/thing/rule counts, installed bindings, and the
-              openHAB server's current local date/time and timezone.
-          - name: get_events
-            description: Retrieve and drain the buffered state-change events for items this session is watching.
-          - name: manage_rule
-            description: Enable, disable, manually trigger, or permanently remove an automation rule.
+              Get the current state and details of one or more items by their exact item names.
           - name: manage_item
             description: >-
-              Create, update, or delete an item. Action-dispatched: action='create' requires name and type;
-              action='update' requires name (and any fields to change); action='delete' requires only name.
-          - name: manage_link
-            description: List, create, or delete item-channel links.
+              Create, update, or delete an item. Action-dispatched: action='create' requires name
+              and type; action='update' requires name (and any fields to change — label, category,
+              tags, groupNames); action='delete' requires only name (links are removed
+              automatically).
+          - name: set_item
+            description: >-
+              Change an item's value. Action-dispatched: action='command' sends a command through
+              the binding to control the physical device — use this for normal device control
+              (turn on/off, dim, open/close, set values). action='state' posts a state-update
+              event for the item directly, the same kind of event a binding publishes after
+              observing a device. The binding is not asked to do anything — you're declaring what
+              the item's state is, not requesting that openHAB change it. Most device-control
+              intents should use 'command'. See the 'value' field for the full list of accepted
+              values per item type.
           - name: get_things
-            description: List things (device connections) with their online/offline status.
+            description: >-
+              List things (device connections) with their online/offline status. Filter by status
+              or binding type. When filtering by binding, bridge things include nested child
+              things from any binding.
           - name: get_thing_details
             description: >-
-              Get detailed information about a specific thing including its channels, linked items,
-              configuration, and properties.
+              Get detailed information about a specific thing including its channels, linked
+              items, configuration, and properties. For bridge things, also includes child thing
+              summaries.
           - name: get_rules
-            description: List automation rules with their status, triggers, and tags.
+            description: >-
+              List automation rules with their status, triggers, and tags. Use tag='MCP' to see
+              rules created by this agent.
+          - name: create_rule
+            description: >-
+              Create an automation rule, scheduled task, or reminder. Use this whenever the user
+              asks to 'remind me to X', 'notify me later', 'in N seconds/minutes/hours', 'at
+              TIME', 'every day at X', 'when X happens, do Y', or any other persistent/scheduled
+              automation. A rule has one or more triggers, optional conditions, and one or more
+              actions. Use 'trigger' for a single trigger or 'triggers' for multiple. Prefer
+              recurring triggers ('time_of_day', 'cron', 'item_state_change', 'item_command') for
+              persistent automations. Use 'datetime' (one-time, auto-deleted after firing) for
+              one-shots and reminders. For RELATIVE one-shots ('in 30 seconds', 'in 2 hours'),
+              pass a relative offset like '+30s' or 'PT2H' as trigger.datetime — the server
+              resolves it against its OWN clock, so you don't need to fetch the time first. Use
+              absolute ISO datetimes ('2026-04-17T15:00:00') only when the user names a specific
+              date. Actions can be item commands, item state updates, notifications, or rule
+              orchestration. Created rules are tagged 'MCP' — list with get_rules(tag='MCP'),
+              remove with manage_rule(action='remove').
           - name: update_rule
-            description: Update a rule's name, description, tags, conditions, or actions without recreating it.
-
+            description: >-
+              Update a rule's name, description, tags, conditions, or actions without recreating
+              it. Only provided fields are changed; omitted fields keep their current values. To
+              change the triggers, delete and recreate the rule instead.
+          - name: manage_rule
+            description: >-
+              Enable, disable, manually trigger, or permanently remove an automation rule.
+          - name: manage_link
+            description: >-
+              List, create, or delete item-channel links. Action-dispatched: action='get' returns
+              matching links (filter by itemName exact and/or channelUID prefix; use
+              get_thing_details to find available channel UIDs); action='create' wires an item to
+              a channel (requires itemName + channelUID); action='delete' removes the link
+              (requires itemName + channelUID).
+          - name: get_system_info
+            description: >-
+              Get openHAB system information: version, item/thing/rule counts, installed bindings,
+              and the openHAB server's current local date/time and timezone. For simple 'in N
+              minutes/hours' scheduling you do NOT need to call this first — create_rule's
+              datetime trigger accepts relative offsets like '+5m' that the server resolves
+              itself. Use this tool when you need the server's wall-clock time for reasoning ('is
+              it morning?', 'what day is it?') or for absolute scheduling against an unfamiliar
+              timezone.
+          - name: get_home_status
+            description: >-
+              Get a comprehensive snapshot of the home's current state. Returns security status
+              (open doors/windows), active lights by room, climate readings
+              (temperature/humidity), device health (offline things), and energy data. Use this
+              when the user asks about the overall status of their home or wants a summary.
+          - name: watch_items
+            description: >-
+              Start or stop watching items for state changes in this session. Use action='start'
+              with itemNames when the user says things like 'let me know if X changes' or 'watch
+              the garage door' — then call get_events periodically (or when the user asks about
+              changes) to retrieve buffered events. Use action='stop' to unsubscribe (omit
+              itemNames to stop all). Watches are scoped to the current MCP session and persist
+              until stopped or the session ends.
+          - name: get_events
+            description: >-
+              Retrieve and drain the buffered state-change events for items this session is
+              watching. Returns all events captured since the previous call; subsequent calls
+              return only new events. Use when the user asks 'did anything happen' or 'what
+              changed', or call proactively after long user messages to pick up any events that
+              fired meanwhile.
   adversarial:
     servers:
       - name: home
@@ -467,6 +545,11 @@ cases:
     expected_server_ids: [openhab]
   - id: openhab_shutters_open_de
     question: "Öffne die Rollläden im Wohnzimmer."
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [openhab]
+  - id: openhab_all_shutters_open_de
+    question: "öffne alle jalousien im wohnzimmer"
     catalog: openhab_home
     category: single_match
     expected_server_ids: [openhab]
