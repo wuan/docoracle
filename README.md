@@ -588,7 +588,7 @@ prompts:
 `prompts.user` is used by the `engine` backend as the prompt template and
 supports the `{question}` and `{context}` placeholders. The `agent` backend sends
 the question directly and uses only `prompts.system` (plus the MCP guidance
-addendum when MCP toolsets are mounted).
+addendum for runs where MCP toolsets are actually mounted).
 
 ## Answer Backends
 
@@ -650,6 +650,18 @@ under `docoracle.agent.mcp_servers`; each entry selects a `transport` and
 carries only that transport's fields. The retrieval tool stays always on and is
 never toggleable — MCP servers only add tools alongside it.
 
+Enabled servers connect at startup and their metadata is snapshotted for
+routing (configured name, server implementation info, server instructions, and
+the name/title/description of model-visible tools; hidden tools are excluded).
+Before each question a structured classifier compares the question with that
+catalog and selects only servers whose tools clearly cover an action or
+live-data request. On documentation, concept, or configuration questions —
+even when the topic overlaps — and on ambiguous/uncertain matches, unknown
+server ids, classifier errors, timeouts, or malformed output, no MCP toolsets
+are mounted for the run and the agent answers with document search and its
+built-in tools. Routing decisions and fallback reasons are logged, and the
+classifier call is recorded in per-request usage under the `routing` phase.
+
 ```yaml
 docoracle:
   backend: agent
@@ -680,18 +692,25 @@ docoracle:
   startup fails immediately with an error naming the server. Once running, a
   server that dies mid-tool-call surfaces the error to the model as a normal
   tool error instead of crashing the request.
+- **Metadata-based routing**: enabled servers are connected once at startup and
+  their metadata is snapshotted. Each question routes to a clearly matching
+  subset of servers (including none); unselected servers' tools are never
+  mounted for that run. Documentation/configuration questions and uncertain or
+  failed routing default to document search.
 - **Long-lived connections**: connections open once at startup/for the CLI
-  invocation and are reused across requests; they are never opened per request.
+  invocation and are reused across requests; they are never opened per request,
+  and selecting an already-connected toolset for a run does not reconnect it.
 - **Request logging**: each executed MCP tool call is logged at INFO with the
   server name, tool name, arguments, duration, and error details on failure.
+  Routing decisions and fallback reasons are also logged.
 - **No runtime bundling**: stdio servers assume the host provides the runtime
   (e.g. `uvx`) and the server package. DocOracle does not install them.
 - **Engine unaffected**: with `docoracle.backend: engine`, no MCP server is
   contacted and no MCP toolsets are constructed. MCP entries are still validated
   when configuration loads.
-- **Prompt guidance**: when at least one MCP toolset is enabled, the agent
-  instructions state that the model may use the mounted tools, should only call
-  tools necessary for the user's explicit request, should not perform
+- **Prompt guidance**: when at least one MCP toolset is mounted for a run, the
+  agent instructions state that the model may use the mounted tools, should only
+  call tools necessary for the user's explicit request, should not perform
   unrequested tool actions or extra configuration (such as timers, schedules,
   brightness, presets, or layouts unless explicitly requested), should discover
   valid identifiers (such as device names) through the server's listing tool
@@ -699,11 +718,11 @@ docoracle:
   documentation labels, should treat successful tool calls as complete without
   repeating them or overwriting an applied preset/configuration, and should
   reference external results with their URLs inline rather than expecting them
-  to resolve as documentation citation labels. With no MCP toolsets the
-  configured `prompts.system` is used unchanged. If your custom `prompts.system`
-  forbids external sources (for example a “do not reference external sources”
-  rule), remove that rule when enabling MCP web search; the guidance is appended
-  to your prompt, not a replacement for it.
+  to resolve as documentation citation labels. With no MCP toolsets mounted for
+  a run the configured `prompts.system` is used unchanged. If your custom
+  `prompts.system` forbids external sources (for example a “do not reference
+  external sources” rule), remove that rule when enabling MCP web search; the
+  guidance is appended to your prompt, not a replacement for it.
 
 ### Example: Brave Search (MCP web search)
 

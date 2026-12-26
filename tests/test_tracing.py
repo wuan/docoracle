@@ -38,6 +38,7 @@ from docoracle.core.models import Chunk
 from docoracle.core.search_index import ScoredChunk
 from docoracle.server import main as server_main
 from docoracle.server.main import app as server_app
+from tests.test_agent_mcp import _build_catalog, _StaticRouter
 
 # =============================================================================
 # HELPERS / FIXTURES
@@ -110,17 +111,28 @@ class StubMCPToolset(AbstractToolset[RetrievalState]):
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.entered = 0
         self.exited = 0
+        self._running = 0
+        self.server_info = SimpleNamespace(name=f"{name}-server", title=None, version="1.0")
+        self.instructions = None
+        self._tools = [SimpleNamespace(name="echo", title=None, description="Echo text", meta=None)]
 
     @property
     def id(self) -> str:
         return self._name
 
     async def __aenter__(self) -> StubMCPToolset:
-        self.entered += 1
+        if self._running == 0:
+            self.entered += 1
+        self._running += 1
         return self
 
     async def __aexit__(self, *args: Any) -> None:
-        self.exited += 1
+        self._running -= 1
+        if self._running == 0:
+            self.exited += 1
+
+    async def list_tools(self) -> list[Any]:
+        return list(self._tools)
 
     async def get_tools(self, ctx: Any) -> dict[str, ToolsetTool[RetrievalState]]:
         schema = {
@@ -206,12 +218,20 @@ def _make_qa_agent(
     toolsets: list[AbstractToolset[RetrievalState]] | None = None,
     searcher: Any | None = None,
 ) -> QAAgent:
+    toolset_list = toolsets or []
+    named = [
+        (getattr(toolset, "id", None) or f"s{i}", toolset) for i, toolset in enumerate(toolset_list)
+    ]
+    catalog = _build_catalog(toolset_list) if toolset_list else None
+    router = _StaticRouter([name for name, _ in named])
     with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
         return QAAgent(
             searcher or StubSearcher(),
             llm_client=llm_client or StubLLM(),
             config=config,
-            toolsets=toolsets,
+            toolsets=named,
+            mcp_catalog=catalog,
+            mcp_router=router,
         )
 
 
@@ -229,7 +249,6 @@ def _install_model(qa: QAAgent, model: FunctionModel) -> None:
             qa.summary_tool.as_tool(),
             qa.current_time_tool.as_tool(),
         ],
-        toolsets=qa.mcp_toolsets,
         capabilities=capabilities,
     )
 

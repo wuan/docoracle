@@ -259,8 +259,11 @@ class AgentConfig(BaseModel):
     mcp_servers: list[MCPServerConfig] = Field(
         default_factory=list,
         description=(
-            "MCP servers whose tools are exposed to the agent. Each entry selects "
-            "'stdio' or 'streamable-http' and carries only that transport's fields."
+            "MCP servers whose tools the agent may use. Each entry selects 'stdio' "
+            "or 'streamable-http' and carries only that transport's fields. Enabled "
+            "servers are connected at startup and their metadata is snapshotted; "
+            "tools are mounted per question only when metadata-based routing clearly "
+            "matches the request, otherwise the agent falls back to document search."
         ),
     )
 

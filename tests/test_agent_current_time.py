@@ -17,7 +17,14 @@ from docoracle.backends.agent import (
 )
 from docoracle.backends.factory import create_answer_backend
 from docoracle.core.config import Config, StdioMCPServerConfig
-from tests.test_agent_mcp import StubMCPToolset, _StubLLM, _StubSearcher
+from docoracle.core.llm_outputs import AnswerResponse
+from tests.test_agent_mcp import (
+    StubMCPToolset,
+    _build_catalog,
+    _StaticRouter,
+    _StubLLM,
+    _StubSearcher,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,12 +37,24 @@ def _make_agent(
     *,
     timezone: str = "UTC",
     toolsets: list[StubMCPToolset] | None = None,
+    selected: list[str] | None = None,
 ) -> QAAgent:
     config = Config(
         docoracle={"backend": "agent", "agent": {"timezone": timezone}},  # type: ignore[arg-type]
     )
+    toolset_list = toolsets or []
+    named = [(toolset.id, toolset) for toolset in toolset_list]
+    catalog = _build_catalog(toolset_list) if toolset_list else None
+    router = _StaticRouter(selected if selected is not None else [name for name, _ in named])
     with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
-        return QAAgent(_StubSearcher(), llm_client=_StubLLM(), config=config, toolsets=toolsets)
+        return QAAgent(
+            _StubSearcher(),
+            llm_client=_StubLLM(),
+            config=config,
+            toolsets=named,
+            mcp_catalog=catalog,
+            mcp_router=router,
+        )
 
 
 def _instructions_text(qa: QAAgent) -> str:
@@ -153,10 +172,42 @@ def test_instructions_unchanged_without_mcp_toolsets() -> None:
     assert MCP_TOOLS_INSTRUCTION not in _instructions_text(qa)
 
 
-def test_instructions_include_mounted_tool_guidance_with_mcp_toolsets() -> None:
-    qa = _make_agent(toolsets=[StubMCPToolset("s")])
+class _CapturingAgent:
+    def __init__(self) -> None:
+        self.instructions: str | None = None
+        self.toolsets: list[object] | None = None
 
-    instructions = _instructions_text(qa)
+    def run_sync(
+        self,
+        prompt: str,
+        *,
+        deps: object = None,
+        model_settings: object = None,
+        usage_limits: object = None,
+        instructions: str | None = None,
+        toolsets: list[object] | None = None,
+    ) -> object:
+        self.instructions = instructions
+        self.toolsets = toolsets
+
+        class Result:
+            output = AnswerResponse(answer="ok")
+            usage = None
+
+        return Result()
+
+
+def test_instructions_include_mounted_tool_guidance_with_mcp_toolsets() -> None:
+    stub = StubMCPToolset("s")
+    qa = _make_agent(toolsets=[stub], selected=["s"])
+    capturing = _CapturingAgent()
+    qa.agent = capturing  # type: ignore[assignment]
+
+    qa.ask("turn on the light")
+
+    assert capturing.toolsets == [stub]
+    assert capturing.instructions == MCP_TOOLS_INSTRUCTION
+    instructions = f"{qa.config.prompts.system}\n\n{capturing.instructions}"
     assert instructions.startswith(qa.config.prompts.system)
     assert MCP_TOOLS_INSTRUCTION in instructions
     assert "mounted tools" in instructions
@@ -176,6 +227,20 @@ def test_instructions_include_mounted_tool_guidance_with_mcp_toolsets() -> None:
     assert "stop calling tools" in instructions
     assert "URLs inline" in instructions
     assert "documentation citation labels" in instructions
+
+
+def test_instructions_omit_mcp_guidance_when_no_toolset_is_mounted() -> None:
+    stub = StubMCPToolset("s")
+    qa = _make_agent(toolsets=[stub], selected=[])
+    assert _instructions_text(qa) == qa.config.prompts.system
+    capturing = _CapturingAgent()
+    qa.agent = capturing  # type: ignore[assignment]
+
+    qa.ask("How does the topic work?")
+
+    assert capturing.toolsets is None
+    assert capturing.instructions is None
+    assert MCP_TOOLS_INSTRUCTION not in (capturing.instructions or "")
 
 
 # =============================================================================

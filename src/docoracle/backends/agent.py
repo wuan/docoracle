@@ -17,6 +17,7 @@ state and callers can still report retrieval provenance.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -42,7 +43,11 @@ from ..core.llm_outputs import AnswerResponse
 from ..core.search_index import ScoredChunk
 from ..core.tracing import configure_tracing, get_instrumentation_settings
 from ..core.usage import UsageCollector, record_model_usage
+from .mcp import MCPRoutingCatalog
 from .protocol import build_answer_result, build_filters, dedupe_scored_chunks
+from .routing import MCPRoutingClassifier
+
+logger = logging.getLogger("backends.agent")
 
 DEFAULT_TOP_K = 5
 
@@ -353,7 +358,9 @@ class QAAgent:
         llm_client: Any | None = None,
         mode: str | None = None,
         config: Config | None = None,
-        toolsets: Sequence[AbstractToolset[RetrievalState]] | None = None,
+        toolsets: Sequence[tuple[str, AbstractToolset[RetrievalState]]] | None = None,
+        mcp_catalog: MCPRoutingCatalog | None = None,
+        mcp_router: Any | None = None,
     ) -> None:
         self.config: Config = config if config is not None else get_config(config_path)
         self.searcher = searcher
@@ -379,9 +386,12 @@ class QAAgent:
             self.config.llm.api_url,
             resolve_api_key(self.config),
         )
-        # The retrieval, summary, and current-time tools are always-on internal
-        # built-ins; MCP toolsets are mounted alongside them and never replace them.
-        self.mcp_toolsets: list[AbstractToolset[RetrievalState]] = list(toolsets or [])
+        named_toolsets = list(toolsets or [])
+        self.mcp_toolsets: list[AbstractToolset[RetrievalState]] = [
+            toolset for _, toolset in named_toolsets
+        ]
+        self.mcp_toolsets_by_name: dict[str, AbstractToolset[RetrievalState]] = dict(named_toolsets)
+        self.mcp_catalog: MCPRoutingCatalog = mcp_catalog or MCPRoutingCatalog()
         self.loop_guard = ToolLoopGuard()
         configure_tracing(self.config.tracing)
         tracing_settings = get_instrumentation_settings()
@@ -391,20 +401,25 @@ class QAAgent:
         capabilities: list[Any] = [self.loop_guard]
         if self.instrumentation is not None:
             capabilities.append(self.instrumentation)
-        instructions = self.config.prompts.system
-        if self.mcp_toolsets:
-            instructions = f"{instructions}\n\n{MCP_TOOLS_INSTRUCTION}"
+        self.model = model
+        router_capabilities = [self.instrumentation] if self.instrumentation is not None else []
+        self.mcp_router: Any = (
+            mcp_router
+            if mcp_router is not None
+            else MCPRoutingClassifier(model, self.config, capabilities=router_capabilities)
+        )
+        # The retrieval, summary, and current-time tools are always-on internal
+        # built-ins; MCP toolsets are selected per run and never replace them.
         self.agent: Agent[RetrievalState, AnswerResponse] = Agent(
             model=model,
             output_type=AnswerResponse,
             deps_type=RetrievalState,
-            instructions=instructions,
+            instructions=self.config.prompts.system,
             tools=[
                 self.retrieval_tool.as_tool(),
                 self.summary_tool.as_tool(),
                 self.current_time_tool.as_tool(),
             ],
-            toolsets=self.mcp_toolsets,
             capabilities=capabilities,
         )
 
@@ -470,6 +485,65 @@ class QAAgent:
             api_url=self.config.llm.api_url,
         )
 
+    def _mounted_toolsets(
+        self, selected_ids: Sequence[str]
+    ) -> list[tuple[str, AbstractToolset[RetrievalState]]]:
+        selected: list[tuple[str, AbstractToolset[RetrievalState]]] = []
+        for server_id in selected_ids:
+            toolset = self.mcp_toolsets_by_name.get(server_id)
+            if toolset is None:
+                logger.info("MCP routing ignored server id without toolset id=%r", server_id)
+                continue
+            selected.append((server_id, toolset))
+        if not selected:
+            logger.info("MCP routing fallback reason=no_mounted_toolsets")
+        return selected
+
+    def _select_mcp_toolsets(
+        self, question: str, collector: UsageCollector
+    ) -> list[tuple[str, AbstractToolset[RetrievalState]]]:
+        if not self.mcp_catalog.servers or not self.mcp_toolsets_by_name:
+            logger.info("MCP routing fallback reason=no_servers")
+            return []
+        try:
+            selected_ids = self.mcp_router.select(question, self.mcp_catalog, collector)
+        except Exception as exc:
+            logger.warning(
+                "MCP routing fallback reason=router_error error=%s: %s",
+                type(exc).__name__,
+                exc,
+            )
+            return []
+        return self._mounted_toolsets(selected_ids)
+
+    async def _select_mcp_toolsets_async(
+        self, question: str, collector: UsageCollector
+    ) -> list[tuple[str, AbstractToolset[RetrievalState]]]:
+        if not self.mcp_catalog.servers or not self.mcp_toolsets_by_name:
+            logger.info("MCP routing fallback reason=no_servers")
+            return []
+        try:
+            selected_ids = await self.mcp_router.select_async(question, self.mcp_catalog, collector)
+        except Exception as exc:
+            logger.warning(
+                "MCP routing fallback reason=router_error error=%s: %s",
+                type(exc).__name__,
+                exc,
+            )
+            return []
+        return self._mounted_toolsets(selected_ids)
+
+    @staticmethod
+    def _run_options(
+        selected: Sequence[tuple[str, AbstractToolset[RetrievalState]]],
+    ) -> dict[str, Any]:
+        if not selected:
+            return {}
+        return {
+            "toolsets": [toolset for _, toolset in selected],
+            "instructions": MCP_TOOLS_INSTRUCTION,
+        }
+
     def _run(
         self,
         question: str,
@@ -485,12 +559,14 @@ class QAAgent:
         mode = self._resolve_mode(retrieval)
         active_collector = collector if collector is not None else UsageCollector()
         state = self._make_state(mode, module, component, version, k, active_collector)
+        selected = self._select_mcp_toolsets(question, active_collector)
         try:
             result = self.agent.run_sync(
                 self._build_prompt(question),
                 deps=state,
                 model_settings=self._model_settings(temperature, max_tokens),
                 usage_limits=self._usage_limits(),
+                **self._run_options(selected),
             )
         except UsageLimitExceeded as exc:
             raise self._limit_error(exc) from exc
@@ -512,12 +588,14 @@ class QAAgent:
         mode = self._resolve_mode(retrieval)
         active_collector = collector if collector is not None else UsageCollector()
         state = self._make_state(mode, module, component, version, k, active_collector)
+        selected = await self._select_mcp_toolsets_async(question, active_collector)
         try:
             result = await self.agent.run(
                 self._build_prompt(question),
                 deps=state,
                 model_settings=self._model_settings(temperature, max_tokens),
                 usage_limits=self._usage_limits(),
+                **self._run_options(selected),
             )
         except UsageLimitExceeded as exc:
             raise self._limit_error(exc) from exc
@@ -664,12 +742,14 @@ class QAAgent:
     ) -> dict[str, Any]:
         """Answer a question and return the tool calls alongside the answer."""
         state = self._make_state(self.default_mode, module, component, version, k)
+        selected = self._select_mcp_toolsets(question, state.collector)
         try:
             result = self.agent.run_sync(
                 self._build_prompt(question),
                 deps=state,
                 model_settings=self._model_settings(None, None),
                 usage_limits=self._usage_limits(),
+                **self._run_options(selected),
             )
         except UsageLimitExceeded as exc:
             raise self._limit_error(exc) from exc

@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from docoracle.api.structured_llm_client import StructuredLLMClient
 from docoracle.backends.agent import AgentLimitError
 from docoracle.backends.factory import create_answer_backend
-from docoracle.backends.mcp import MCPToolsetManager, build_mcp_toolsets
+from docoracle.backends.mcp import MCPRoutingCatalog, MCPToolsetManager, build_mcp_toolsets
 from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.config import Config, get_config
 from docoracle.core.hybrid_searcher import VALID_MODES, HybridSearcher, read_store_version
@@ -80,9 +80,14 @@ def _get_config(config_path: str = DEFAULT_CONFIG_PATH) -> Config:
     return _config
 
 
-def _current_mcp_toolsets() -> list[Any]:
-    """The live MCP toolsets, if the MCP lifecycle is active."""
-    return _mcp_manager.toolsets if _mcp_manager is not None else []
+def _current_mcp_toolsets() -> list[tuple[str, Any]]:
+    """The live named MCP toolsets, if the MCP lifecycle is active."""
+    return _mcp_manager.named_toolsets if _mcp_manager is not None else []
+
+
+def _current_mcp_catalog() -> MCPRoutingCatalog:
+    """The MCP routing catalog snapshot, if the MCP lifecycle is active."""
+    return _mcp_manager.catalog if _mcp_manager is not None else MCPRoutingCatalog()
 
 
 @asynccontextmanager
@@ -117,7 +122,13 @@ def _new_backend(searcher: HybridSearcher, config_path: str) -> AnswerBackend:
     config = _get_config(config_path)
     if _llm_client is None:
         _llm_client = StructuredLLMClient(config_path)
-    return create_answer_backend(searcher, _llm_client, config, toolsets=_current_mcp_toolsets())
+    return create_answer_backend(
+        searcher,
+        _llm_client,
+        config,
+        toolsets=_current_mcp_toolsets(),
+        mcp_catalog=_current_mcp_catalog(),
+    )
 
 
 def _load_initial_state(config_path: str) -> ServerState:

@@ -6,6 +6,7 @@ contacted.
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from docoracle.backends.mcp import (
     MCPConnectionError,
     MCPToolsetManager,
+    build_mcp_routing_catalog,
     build_mcp_toolset,
     build_mcp_toolsets,
 )
@@ -179,5 +181,95 @@ def test_no_toolsets_is_a_noop_lifecycle() -> None:
     async def run() -> None:
         async with manager:
             assert manager.toolsets == []
+            assert manager.catalog.servers == ()
+
+    asyncio.run(run())
+
+
+class MetadataToolset(StubToolset):
+    """Connected toolset stand-in exposing server and tool metadata."""
+
+    def __init__(self, name: str, tools: list[Any] | None = None) -> None:
+        super().__init__()
+        self.name = name
+        self.server_info = SimpleNamespace(
+            name=f"{name}-impl", title=f"{name} title", version="1.2.3"
+        )
+        self.instructions = f"Use {name} carefully"
+        self._tools = tools or [
+            SimpleNamespace(
+                name="do_thing",
+                title="Do Thing",
+                description="Does the thing.",
+                meta=None,
+            )
+        ]
+
+    async def list_tools(self) -> list[Any]:
+        return list(self._tools)
+
+
+def test_catalog_snapshots_enabled_server_metadata() -> None:
+    toolset = MetadataToolset("home")
+    catalog = asyncio.run(build_mcp_routing_catalog([("home", toolset)]))
+
+    assert catalog.ids() == {"home"}
+    server = catalog.get("home")
+    assert server is not None
+    assert server.name == "home"
+    assert server.server_name == "home-impl"
+    assert server.server_title == "home title"
+    assert server.server_version == "1.2.3"
+    assert server.instructions == "Use home carefully"
+    assert [(t.name, t.title, t.description) for t in server.tools] == [
+        ("do_thing", "Do Thing", "Does the thing.")
+    ]
+
+
+def test_catalog_excludes_hidden_tools() -> None:
+    visible = SimpleNamespace(name="visible", title=None, description="Visible", meta=None)
+    app_only = SimpleNamespace(
+        name="app_only",
+        title=None,
+        description="Only for apps",
+        meta={"ui": {"visibility": ["app"]}},
+    )
+    model_visible = SimpleNamespace(
+        name="model_visible",
+        title=None,
+        description="Model can see",
+        meta={"ui": {"visibility": ["model", "app"]}},
+    )
+    toolset = MetadataToolset("s", tools=[visible, app_only, model_visible])
+
+    catalog = asyncio.run(build_mcp_routing_catalog([("s", toolset)]))
+
+    server = catalog.get("s")
+    assert server is not None
+    assert [tool.name for tool in server.tools] == ["visible", "model_visible"]
+
+
+def test_manager_catalog_contains_enabled_server_and_excludes_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    servers = [
+        StdioMCPServerConfig(name="on", transport="stdio", command="uvx"),
+        StreamableHTTPMCPServerConfig(
+            name="off", transport="streamable-http", url="https://x/mcp", enabled=False
+        ),
+    ]
+    monkeypatch.setattr(
+        "docoracle.backends.mcp.build_mcp_toolset",
+        lambda server: MetadataToolset(server.name),
+    )
+    pairs = build_mcp_toolsets(servers)
+    manager = MCPToolsetManager(pairs)  # type: ignore[arg-type]
+
+    async def run() -> None:
+        assert [name for name, _ in pairs] == ["on"]
+        async with manager:
+            assert manager.catalog.ids() == {"on"}
+            assert manager.catalog.get("on").tools[0].name == "do_thing"  # type: ignore[union-attr]
+        assert manager.catalog.servers == ()
 
     asyncio.run(run())

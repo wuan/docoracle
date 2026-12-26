@@ -107,7 +107,7 @@ def _install_backend_factory(
 ) -> list[BoundBackend]:
     built: list[BoundBackend] = []
 
-    def factory(searcher, llm_client, config, toolsets=None):
+    def factory(searcher, llm_client, config, toolsets=None, mcp_catalog=None):
         backend = (wrapping or BoundBackend)(searcher)
         built.append(backend)
         return backend
@@ -211,7 +211,7 @@ def test_in_flight_request_keeps_its_snapshot(
 
     built: list[BoundBackend] = []
 
-    def factory(searcher, llm_client, config, toolsets=None):
+    def factory(searcher, llm_client, config, toolsets=None, mcp_catalog=None):
         backend = BlockingBackend(searcher) if not built else BoundBackend(searcher)
         built.append(backend)
         return backend

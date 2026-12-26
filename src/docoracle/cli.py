@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 from docoracle.api.structured_llm_client import StructuredLLMClient
 from docoracle.backends.factory import create_answer_backend
-from docoracle.backends.mcp import MCPToolsetManager, build_mcp_toolsets
+from docoracle.backends.mcp import MCPRoutingCatalog, MCPToolsetManager, build_mcp_toolsets
 from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.bm25_index import BM25Index
 from docoracle.core.config import Config, get_config
@@ -36,17 +36,17 @@ async def _run_with_mcp_lifecycle(
     config: Config,
     coro_factory: Any,
 ) -> Any:
-    """Run ``coro_factory(toolsets)`` with the MCP connections owned for the call.
+    """Run ``coro_factory(toolsets, catalog)`` with MCP connections owned for the call.
 
     Enabled MCP servers are connected for the duration of the invocation and
     closed afterward. With no servers configured or the engine backend active,
     this is a no-op.
     """
     if config.docoracle.backend != "agent":
-        return await coro_factory([])
+        return await coro_factory([], MCPRoutingCatalog())
     manager = MCPToolsetManager(build_mcp_toolsets(config.docoracle.agent.mcp_servers))
     async with manager:
-        return await coro_factory(manager.toolsets)
+        return await coro_factory(manager.named_toolsets, manager.catalog)
 
 
 def _get_pydantic_config(config_path: str) -> Config:
@@ -385,9 +385,15 @@ def ask(
         "show_context": show_context,
     }
 
-    async def _answer(toolsets: list[Any]) -> dict[str, Any]:
+    async def _answer(
+        toolsets: list[tuple[str, Any]], catalog: MCPRoutingCatalog
+    ) -> dict[str, Any]:
         backend: AnswerBackend = create_answer_backend(
-            searcher, llm_client, pydantic_config, toolsets=toolsets
+            searcher,
+            llm_client,
+            pydantic_config,
+            toolsets=toolsets,
+            mcp_catalog=catalog,
         )
         return await backend.ask_detailed_async(
             question=question,
@@ -511,9 +517,15 @@ def search(
     collector = UsageCollector()
     details: dict[str, Any] = {"k": k, "module": module, "retrieval": retrieval}
 
-    async def _search(toolsets: list[Any]) -> list[ScoredChunk]:
+    async def _search(
+        toolsets: list[tuple[str, Any]], catalog: MCPRoutingCatalog
+    ) -> list[ScoredChunk]:
         backend: AnswerBackend = create_answer_backend(
-            searcher, llm_client, pydantic_config, toolsets=toolsets
+            searcher,
+            llm_client,
+            pydantic_config,
+            toolsets=toolsets,
+            mcp_catalog=catalog,
         )
         # Override the backend's default mode if the user passed --retrieval.
         if retrieval:
