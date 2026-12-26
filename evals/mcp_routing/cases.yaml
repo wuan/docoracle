@@ -65,6 +65,337 @@ catalogs:
             title: Send email
             description: Send an email message to a recipient.
 
+  ledz:
+    servers:
+      - name: ledz-mcp
+        server_name: ledz
+        server_version: ""
+        instructions: >-
+          Controls one or more ledz ESP32 LED controllers over their local HTTP API.
+          Start with list_devices to see configured device names and which one is the
+          default. Every tool accepts an optional 'device' name; omit it to use the
+          default device.
+
+          Use list_shows to discover available shows, their descriptions, and curated
+          variants (each with name, label, and resolved params). Use get_status to see
+          the canonical current show, variant, effective params, brightness, network
+          state, and active_preset (the saved preset name/index currently applied, or
+          null). list_presets returns each saved preset with its stable index, name,
+          show, variant, effective params, and active flag; get_preset returns one saved
+          preset by index or name.
+
+          To apply a curated show variant, call set_show with the show name and variant
+          name (for example name="Solid", variant="red"). set_show replaces the device's
+          current show and parameters; it overwrites any loaded preset. If the user asked
+          for a saved preset, use load_preset instead. load_preset atomically applies a
+          saved preset, including its show, variant, and parameters. After a successful
+          load_preset call the device is already in the requested state; do not call
+          set_show afterward unless changing to a different show. Mutation responses
+          return the effective device state and changed (false for an idempotent no-op),
+          so callers can verify success without polling get_status or list_presets.
+
+          Only perform actions the user explicitly requested. Never create, change, pause,
+          or cancel timers or schedules, change brightness or layout, or switch presets as
+          part of setting a show unless the user explicitly asked for that change. Use
+          the smallest set of calls that satisfies the request, then stop; a successful
+          mutation response confirms the resulting state without further polling.
+
+          For custom parameters, pass a JSON object as params; see the ledz
+          docs/SHOW_PARAMETERS.md for per-show parameter names. Solid takes colors as a
+          list of [r, g, b] triples, for example {"colors": [[255, 0, 0]]} for red.
+          Curated show variants (variant/variants) are built-in per-show presets and are
+          distinct from user-defined presets saved on the device, which are managed with
+          list_presets, get_preset, save_preset, load_preset, and delete_preset.
+        tools:
+          - name: list_devices
+            description: >-
+              List configured ledz devices and identify the default device.
+          - name: get_status
+            description: >-
+              Get canonical device status: show, variant, effective params, active preset,
+              brightness, and network state.
+
+              The canonical fields are 'show', 'variant' (curated variant name or
+              null), 'params' (effective, normalized parameters), and 'active_preset'
+              ({index, name} for the saved preset currently applied, or null). These
+              match the fields returned by load_preset and set_show. 'current_show'
+              and 'show_params' are retained as aliases of 'show' and 'params'.
+          - name: get_about
+            description: >-
+              Get diagnostics for a device: chip, memory, flash, runtime stats, and network
+              details.
+          - name: list_shows
+            description: >-
+              List the LED shows supported by the device, with names, descriptions, and curated
+              variants.
+
+              Each show carries a variants array whose entries contain a variant name,
+              label, and resolved params. Shows without curated variants return an
+              empty variants array. Curated variants are distinct from user-defined
+              presets on the device (see list_presets).
+          - name: set_show
+            description: >-
+              Replaces the device's current show and parameters. This overwrites any loaded
+              preset. If the user asked for a saved preset, use `load_preset` instead.
+
+              Use variant to apply a curated per-show variant discovered from
+              list_shows (for example name="Solid", variant="red"). variant and params
+              are mutually exclusive: pass at most one, never both. For custom
+              parameters, pass params as a JSON object (for example Solid takes
+              {"colors": [[255, 0, 0]]} for solid red or
+              {"colors": [[255, 0, 0], [0, 0, 255]], "gradient": true} for a gradient;
+              MorseCode takes {"message": "HELLO"}). Omitted parameters use the
+              show's defaults. Solid also accepts the legacy
+              {"r": 255, "g": 0, "b": 0} single-color form, which is converted to a
+              colors array. Curated show variants are distinct from user-defined
+              device presets managed by list_presets, get_preset, save_preset,
+              load_preset, and delete_preset.
+
+              Applying the requested show/variant completes the request; do not
+              follow with brightness, timer, schedule, preset, or layout changes
+              unless the user explicitly requested them. Do not call set_show after
+              load_preset unless changing to a different show.
+
+              Returns the resulting effective state (device, show, variant, params,
+              active_preset) and changed (false when the state was already active).
+              If the value passed as variant is actually a saved preset name, the
+              error points to load_preset.
+          - name: set_brightness
+            description: >-
+              Set global LED brightness as an integer from 0 (off) to 255 (maximum).
+
+              Only call this when the user explicitly asks to change brightness.
+              Setting a show, variant, or preset does not require changing
+              brightness.
+          - name: get_layout
+            description: >-
+              Get the strip layout: reverse, mirror, and dead_leds offset.
+          - name: set_layout
+            description: >-
+              Update strip layout fields. Omitted fields keep their current values.
+
+              Only call this when the user explicitly asks to change strip layout.
+              Do not change layout as part of applying a show, variant, or preset
+              unless explicitly requested.
+
+              dead_leds is the count of dead LEDs at the end; negative values split
+              dead LEDs between both ends (see the ledz layout docs).
+          - name: list_presets
+            description: >-
+              List saved user-defined presets with stable indices, effective state, and active
+              flag.
+
+              Returns device, presets, and active_preset. Each preset entry includes
+              its stable 'index' (slot), 'name', 'show', 'variant' (curated variant
+              name or null), effective 'params', and whether it is currently 'active'.
+              Presets are sorted by index so the same index always refers to the same
+              preset across calls. The top-level 'active_preset' ({index, name} or
+              null) identifies the currently applied saved preset. Use get_preset to
+              fetch one preset's details without listing everything. Saved presets
+              are distinct from curated show variants (see list_shows).
+          - name: get_preset
+            description: >-
+              Get one saved preset's details by slot index (0-7) or name.
+
+              Returns the preset's stable index, name, show, variant, effective
+              params, active flag, and whether it is currently active, without
+              listing every preset. Use list_presets to discover saved presets.
+          - name: save_preset
+            description: >-
+              Save the device's current show, parameters, and layout as a named preset.
+          - name: load_preset
+            description: >-
+              Atomically applies a saved preset, including its show, variant, and parameters.
+              After a successful call the device is already in the requested state; do not call
+              `set_show` afterward unless changing to a different show.
+
+              Pass either slot index (0-7) or preset name. Returns the resulting
+              effective state (device, show, variant, params, active_preset) and
+              changed (false when this preset is already active). This overwrites the
+              current show/parameters with the preset; use set_show only when
+              intentionally configuring a different show or custom parameters.
+          - name: delete_preset
+            description: >-
+              Delete a saved preset by slot index (0-7) or name.
+          - name: list_timers
+            description: >-
+              List active countdown timers and schedules, including remaining time and pause
+              state.
+          - name: set_countdown
+            description: >-
+              Set a one-shot countdown timer (1 second to 7 days) to turn off LEDs or load a
+              preset.
+
+              Only call this when the user explicitly asks to create a countdown
+              timer. Do not create timers when applying a show, variant, or preset.
+          - name: set_schedule
+            description: >-
+              Set or replace a recurring schedule at a local time of day.
+
+              Only call this when the user explicitly asks to create or modify a
+              recurring schedule/timer. Do not use it when applying a show, variant,
+              or preset.
+
+              days is an optional list of weekday names such as ["mon", "tue",
+              "wed", "thu", "fri"]; omit it to run every day. brightness (0-255) is
+              optional and applies only when action is load_preset. Pass index (0-11)
+              to update a specific slot; otherwise the first free slot is used.
+          - name: pause_timer
+            description: >-
+              Pause or resume a schedule in place without deleting it.
+
+              Only call this when the user explicitly asks to pause or resume a timer
+              or schedule. Do not pause timers when applying a show, variant, or
+              preset.
+          - name: cancel_timer
+            description: >-
+              Cancel and clear a timer or schedule slot (index 0-11).
+
+              Only call this when the user explicitly asks to cancel or delete a
+              timer or schedule. Do not cancel timers when applying a show, variant,
+              or preset.
+          - name: set_timezone
+            description: >-
+              Set the device's POSIX timezone string, e.g. CET-1CEST,M3.5.0,M10.5.0/3.
+
+              Only call this when the user explicitly asks to change the timezone.
+              Do not change the timezone when applying a show, variant, or preset.
+          - name: get_ota_status
+            description: >-
+              Get firmware OTA status: version, update check result, and download/flash progress.
+          - name: check_ota_update
+            description: >-
+              Start a background check for a newer firmware release; poll get_ota_status for the
+              result.
+          - name: install_ota_update
+            description: >-
+              Start installing the firmware found by the last check; set force=true to reinstall
+              the same version.
+
+              The device downloads and flashes the update and then restarts. Poll
+              get_ota_status to track progress until the device reconnects.
+          - name: restart_device
+            description: >-
+              Restart the device. It disconnects briefly while rebooting.
+
+  openhab_home:
+    servers:
+      - name: ledz-mcp
+        server_name: ledz
+        server_version: ""
+        instructions: >-
+          Controls one or more ledz ESP32 LED controllers over their local HTTP API.
+          Start with list_devices to see configured device names and which one is
+          the default. Every tool accepts an optional 'device' name; omit it to use
+          the default device. Use list_shows to discover available shows and curated
+          variants. Use set_show to apply a curated show variant. Use set_brightness
+          only when the user explicitly asks to change brightness. Only perform
+          actions the user explicitly requested.
+        tools:
+          - name: list_devices
+            description: List configured ledz devices and identify the default device.
+          - name: get_status
+            description: >-
+              Get canonical device status: show, variant, effective params, active preset,
+              brightness, and network state.
+          - name: list_shows
+            description: List the LED shows supported by the device, with names, descriptions, and curated variants.
+          - name: set_show
+            description: >-
+              Replaces the device's current show and parameters. Use variant to apply
+              a curated per-show variant discovered from list_shows (for example
+              name="Solid", variant="red").
+          - name: set_brightness
+            description: Set global LED brightness as an integer from 0 (off) to 255 (maximum).
+          - name: list_presets
+            description: List saved user-defined presets with stable indices, effective state, and active flag.
+          - name: load_preset
+            description: Atomically applies a saved preset, including its show, variant, and parameters.
+          - name: set_countdown
+            description: Set a one-shot countdown timer (1 second to 7 days) to turn off LEDs or load a preset.
+      - name: openhab
+        server_name: openhab-mcp
+        server_version: "1.0.0"
+        instructions: >-
+          This MCP server provides access to an openHAB smart home system.
+
+          Start by calling get_semantic_model to understand the home layout (rooms, equipment, controllable devices).
+          Use search_items to find specific items by name or type. Use get_item for details on specific items.
+          Use set_item(action='command') to control devices (ON/OFF, dimmer levels, etc); use set_item(action='state')
+          to push a sensor reading or seed a state without dispatching to the binding. Item names are case-sensitive and must match exactly.
+
+          Use manage_item to add, modify, or remove items. Use manage_link to list, wire, or remove item-channel links.
+
+          Use create_rule to set up automations, scheduled tasks, or reminders. If the user says 'create a rule' or implies
+          a persistent automation, use recurring triggers. For relative one-shots ('in 5 minutes'), use a datetime trigger
+          plus a notification action. To monitor items for changes, call watch_items(action='start', itemNames=[...]).
+          'What is the state of my home right now?' -> get_home_status.
+        tools:
+          - name: get_semantic_model
+            description: >-
+              Retrieve the semantic model of the smart home. Returns a hierarchical view of locations
+              (rooms/floors/buildings), the equipment in each location (lights, sensors, appliances),
+              and the controllable points on each equipment (switches, dimmers, measurements). Call this
+              first to understand the home layout and find the correct item names for controlling devices.
+          - name: search_items
+            description: >-
+              Search for items by name, label, synonyms, type, tags, or group membership. Returns matching
+              items ranked by relevance with their current state. Use this when you need to find specific
+              items or don't know the exact item name.
+          - name: get_item
+            description: Get the current state and details of one or more items by their exact item names.
+          - name: set_item
+            description: >-
+              Change an item's value. Action-dispatched: action='command' sends a command through the
+              binding to control the physical device - use this for normal device control (turn on/off,
+              dim, open/close, set values). action='state' posts a state-update event for the item directly.
+              Accepted values by item type: Switch: ON, OFF; Dimmer: ON, OFF, INCREASE, DECREASE, or
+              0-100 (percent); Color: ON, OFF, INCREASE, DECREASE, brightness, or "H,S,B" triple;
+              Rollershutter: UP, DOWN, STOP, MOVE, or 0-100 (percent position); Number: any decimal;
+              String: any text value; DateTime: ISO-8601 datetime; Contact: OPEN, CLOSED; Player: PLAY,
+              PAUSE, NEXT, PREVIOUS, REWIND, FASTFORWARD. Use get_item first if you're not sure of an
+              item's type.
+          - name: create_rule
+            description: >-
+              Create an automation rule, scheduled task, or reminder. Use this whenever the user asks to
+              'remind me to X', 'notify me later', 'in N seconds/minutes/hours', 'at TIME', 'every day at X',
+              'when X happens, do Y', or any other persistent/scheduled automation. Actions can be item
+              commands, item state updates, notifications, or rule orchestration.
+          - name: get_home_status
+            description: >-
+              Get a comprehensive snapshot of the home's current state. Returns security status (open
+              doors/windows), active lights by room, climate readings (temperature/humidity), device health
+              (offline things), and energy data. Use this when the user asks about the overall status of
+              their home or wants a summary.
+          - name: watch_items
+            description: >-
+              Start or stop watching items for state changes in this session. Use action='start' with
+              itemNames when the user says things like 'let me know if X changes' or 'watch the garage door'.
+          - name: get_system_info
+            description: >-
+              Get openHAB system information: version, item/thing/rule counts, installed bindings, and the
+              openHAB server's current local date/time and timezone.
+          - name: get_events
+            description: Retrieve and drain the buffered state-change events for items this session is watching.
+          - name: manage_rule
+            description: Enable, disable, manually trigger, or permanently remove an automation rule.
+          - name: manage_item
+            description: >-
+              Create, update, or delete an item. Action-dispatched: action='create' requires name and type;
+              action='update' requires name (and any fields to change); action='delete' requires only name.
+          - name: manage_link
+            description: List, create, or delete item-channel links.
+          - name: get_things
+            description: List things (device connections) with their online/offline status.
+          - name: get_thing_details
+            description: >-
+              Get detailed information about a specific thing including its channels, linked items,
+              configuration, and properties.
+          - name: get_rules
+            description: List automation rules with their status, triggers, and tags.
+          - name: update_rule
+            description: Update a rule's name, description, tags, conditions, or actions without recreating it.
+
   adversarial:
     servers:
       - name: home
@@ -129,6 +460,76 @@ cases:
     catalog: calendar_mail
     category: single_match
     expected_server_ids: [email]
+  - id: openhab_shutters_close_de
+    question: "Schließe die Jalousien im Schlafzimmer."
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [openhab]
+  - id: openhab_shutters_open_de
+    question: "Öffne die Rollläden im Wohnzimmer."
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [openhab]
+  - id: openhab_light_de
+    question: "Mach das Licht in der Küche an."
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [openhab]
+  - id: openhab_temperature_de
+    question: "Wie ist die Temperatur im Schlafzimmer?"
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [openhab]
+  - id: openhab_reminder_de
+    question: "Erinnere mich in 10 Minuten daran, die Waschmaschine auszuräumen."
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [openhab]
+  - id: ledz_led_de
+    question: "Stell die LED auf rot."
+    catalog: openhab_home
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_colour_de
+    question: "Setze die LED-Farbe auf Blau."
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_brightness_de
+    question: "Dimme die LED auf 50 Prozent."
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_status_de
+    question: "Wie hell ist die LED gerade?"
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_devices_de
+    question: "Welche LED-Geräte gibt es?"
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_preset_de
+    question: "Lade das Preset Abendrot."
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_countdown_de
+    question: "Schalte die LED in 30 Minuten aus."
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_schedule_de
+    question: "Erstelle einen Zeitplan, der die LED jeden Tag um 22 Uhr ausschaltet."
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
+  - id: ledz_restart_de
+    question: "Starte den LED-Controller neu."
+    catalog: ledz
+    category: single_match
+    expected_server_ids: [ledz-mcp]
 
   # Clear multi-server matches
   - id: multi_light_weather_en
@@ -151,6 +552,11 @@ cases:
     catalog: calendar_mail
     category: multi_match
     expected_server_ids: [calendar, email]
+  - id: multi_openhab_ledz_de
+    question: "Schließe die Jalousien im Schlafzimmer und stell die LED auf rot."
+    catalog: openhab_home
+    category: multi_match
+    expected_server_ids: [openhab, ledz-mcp]
 
   # Documentation, configuration, and concept questions over overlapping topics
   - id: docs_home_assistant_config_en
@@ -173,6 +579,26 @@ cases:
     catalog: calendar_mail
     category: docs_or_config
     expected_server_ids: []
+  - id: docs_openhab_addons_de
+    question: "Welche Add-Ons werden für openHAB benötigt?"
+    catalog: openhab_home
+    category: docs_or_config
+    expected_server_ids: []
+  - id: docs_openhab_mcp_config_de
+    question: "Wie konfiguriere ich den MCP-Server in openHAB?"
+    catalog: openhab_home
+    category: docs_or_config
+    expected_server_ids: []
+  - id: docs_ledz_shows_concept_de
+    question: "Erkläre mir, wie die ledz LED-Shows funktionieren."
+    catalog: ledz
+    category: docs_or_config
+    expected_server_ids: []
+  - id: docs_ledz_mcp_setup_de
+    question: "Wie richte ich den ledz MCP-Server ein?"
+    catalog: ledz
+    category: docs_or_config
+    expected_server_ids: []
 
   # Uncertain or vague questions
   - id: uncertain_generic_de
@@ -188,6 +614,16 @@ cases:
   - id: uncertain_maybe_weather_de
     question: "Prüfst du vielleicht später mal irgendwas mit dem Wetter?"
     catalog: home_search
+    category: uncertain
+    expected_server_ids: []
+  - id: uncertain_openhab_vague_de
+    question: "Mach irgendwas mit dem Haus."
+    catalog: openhab_home
+    category: uncertain
+    expected_server_ids: []
+  - id: uncertain_ledz_vague_de
+    question: "Prüfst du später mal was mit der LED?"
+    catalog: ledz
     category: uncertain
     expected_server_ids: []
 
