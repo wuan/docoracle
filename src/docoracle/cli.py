@@ -1,5 +1,6 @@
 """CLI interface for DocOracle."""
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -918,7 +919,8 @@ def serve(
     """Start the web server."""
     import uvicorn
 
-    ctx.obj["config"]  # type: ignore[arg-type]
+    config_path = ctx.obj["config"]  # type: ignore[arg-type]
+    os.environ["DOCORACLE_CONFIG_PATH"] = str(Path(config_path).expanduser().resolve())
     # Local --debug on `serve` takes precedence over the group-level --debug,
     # so `docoracle serve --debug` works the same as `docoracle --debug serve`.
     debug_mode = debug or ctx.obj.get("debug", False)  # type: ignore[arg-type]
@@ -930,8 +932,6 @@ def serve(
     click.echo("  Press Ctrl+C to stop")
 
     # Get the server module path
-    from pathlib import Path
-
     server_dir = Path(__file__).parent / "server"
 
     # Use debug log level if debug flag is set

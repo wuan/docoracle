@@ -76,7 +76,7 @@ cp .env.example .env
 LLM_API_KEY=your_api_key_here
 ```
 
-The application automatically loads environment variables from a `.env` file if present.
+The application automatically loads environment variables from a `.env` file if present, searching upward from the working directory and also checking the directory containing the selected config file. `docoracle --config <path> serve` starts the server with that config file.
 
 ### 3. Prepare your Antora project
 

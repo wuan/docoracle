@@ -5,11 +5,13 @@ Supports loading from YAML files, environment variables, and provides defaults.
 """
 
 import os
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # =============================================================================
@@ -408,6 +410,10 @@ class Config(BaseModel):
         Returns:
             Validated Config instance
         """
+        env_file = Path(config_path).expanduser().resolve().parent / ".env"
+        if env_file.is_file():
+            load_dotenv(env_file)
+
         yaml_config: dict[str, Any] = {}
         try:
             with open(config_path) as f:

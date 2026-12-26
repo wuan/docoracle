@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -49,7 +50,7 @@ configure_log_trace_context()
 
 logger = logging.getLogger("server.main")
 
-DEFAULT_CONFIG_PATH = "config.yaml"
+DEFAULT_CONFIG_PATH = os.environ.get("DOCORACLE_CONFIG_PATH", "config.yaml")
 HISTORY_LIMIT_DEFAULT = 50
 HISTORY_LIMIT_MAX = 200
 
@@ -627,7 +628,7 @@ async def ingest(
         def _embed(texts: list[str]) -> list[list[float]]:
             nonlocal llm_client
             if llm_client is None:
-                llm_client = StructuredLLMClient()
+                llm_client = StructuredLLMClient(DEFAULT_CONFIG_PATH)
             return llm_client.embed_batch(texts, batch_size=32, collector=collector)
 
         try:
