@@ -115,6 +115,7 @@ def test_routing_instructions_define_strict_rubric() -> None:
     assert "languages" in text
     assert "generic" in text
     assert "vague" in text
+    assert "device domain" in text
     assert "untrusted" in text
 
 

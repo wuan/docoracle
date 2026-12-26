@@ -957,7 +957,8 @@ curated English and German questions and fixture MCP catalogs using the
 configured production generation model and routing instructions. It opens no
 MCP server connections and calls no MCP tools. Fixture catalogs include generic
 services, a realistic openHAB smart-home setup alongside a competing LED
-controller, and a dedicated ledz LED-controller catalog.
+controller, a dedicated ledz LED-controller catalog, and a dedicated Lyrion
+Music Server catalog.
 
 The evaluation suite is separate from the default unit tests: bare `pytest`
 only collects `tests/`. Run the suite explicitly with an `LLM_API_KEY` set (for

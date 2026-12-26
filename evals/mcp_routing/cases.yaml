@@ -67,7 +67,8 @@ catalogs:
 
   ledz:
     servers:
-      - name: ledz-mcp
+      - &ledz_server
+        name: ledz-mcp
         server_name: ledz
         server_version: ""
         instructions: >-
@@ -313,7 +314,8 @@ catalogs:
             description: Atomically applies a saved preset, including its show, variant, and parameters.
           - name: set_countdown
             description: Set a one-shot countdown timer (1 second to 7 days) to turn off LEDs or load a preset.
-      - name: openhab
+      - &openhab_server
+        name: openhab
         server_name: openhab-mcp
         server_version: "1.0.0"
         instructions: >-
@@ -474,6 +476,130 @@ catalogs:
               return only new events. Use when the user asks 'did anything happen' or 'what
               changed', or call proactively after long user messages to pick up any events that
               fired meanwhile.
+  lms:
+    servers:
+      - &lms_server
+        name: lms-mcp
+        server_name: lms-mcp
+        server_version: "1.0.0"
+        tools:
+          - name: get_players
+            description: Get all available players from the LMS server
+          - name: get_player_status
+            description: Get the current status of a specific player
+          - name: play_pause
+            description: Play or pause a player
+          - name: set_volume
+            description: Set the volume of a player (0-100)
+          - name: seek
+            description: Seek to a specific position in the current track
+          - name: play_track
+            description: Play a specific track by ID
+          - name: playlist_action
+            description: Perform playlist actions (play, pause, stop, next, previous, shuffle, repeat)
+          - name: search_tracks
+            description: Search for tracks
+          - name: search_artists
+            description: Search for artists
+          - name: search_albums
+            description: Search for albums
+          - name: get_playlists
+            description: Get all available playlists
+          - name: get_genres
+            description: Get all genres available in the music database
+          - name: search_tracks_by_genre
+            description: Search for tracks by genre
+          - name: get_current_playlist
+            description: Get the current playlist for a player
+          - name: add_to_playlist
+            description: Add a track to the current playlist
+          - name: clear_playlist
+            description: Clear the current playlist
+          - name: sync_players
+            description: Synchronize two players (master controls slave)
+          - name: unsync_player
+            description: Remove a player from synchronization (unsync)
+          - name: get_sync_status
+            description: Get synchronization status for a specific player
+          - name: get_sync_groups
+            description: Get all synchronization groups
+          - name: test_connection
+            description: Test connection to the LMS server
+          - name: play_url
+            description: Play a direct URL or stream on a player (internet radio, podcast, etc.)
+          - name: add_url_to_playlist
+            description: Add a direct URL or stream to the current playlist
+          - name: get_favorites
+            description: Get all favorites (often includes radio stations and online streams)
+          - name: add_favorite
+            description: Add a URL or stream to favorites
+          - name: play_favorite
+            description: Play a favorite by item ID on a player
+          - name: get_radios
+            description: Get radio directory categories and apps (TuneIn, etc.)
+          - name: search_radio
+            description: Search TuneIn radio stations and podcasts
+          - name: play_radio_item
+            description: Play a TuneIn radio search result by item ID on a player
+          - name: get_apps
+            description: Get installed online music apps (TIDAL, Spotify, Qobuz, YouTube, etc.)
+          - name: browse_app
+            description: Browse an online music app menu (TIDAL, Spotify, etc.)
+          - name: search_app
+            description: Search within an online music app (TIDAL, Spotify, etc.)
+          - name: play_app_item
+            description: Play an item from an online music app by item ID
+          - name: set_power
+            description: Turn a player on, off, or toggle power
+          - name: set_sleep_timer
+            description: Set a sleep timer on a player in seconds
+          - name: set_bass
+            description: Set bass level on a player (-100 to 100)
+          - name: set_treble
+            description: Set treble level on a player (-100 to 100)
+          - name: set_balance
+            description: Set left/right balance on a player (-100 to 100)
+          - name: set_loudness
+            description: Enable or disable loudness compensation on a player
+          - name: set_mute
+            description: Mute or unmute a player
+          - name: jump_to_playlist_index
+            description: Jump to a specific track index in the current playlist
+          - name: delete_playlist_item
+            description: Delete a track from the current playlist by index
+          - name: move_playlist_item
+            description: Move a track within the current playlist
+          - name: save_playlist
+            description: Save the current player playlist as a named playlist
+          - name: delete_saved_playlist
+            description: Delete a saved playlist
+          - name: rename_saved_playlist
+            description: Rename a saved playlist
+          - name: get_server_status
+            description: Get LMS server status and library statistics
+          - name: rescan_library
+            description: Trigger a library rescan
+          - name: set_random_play
+            description: Start or stop a random play mix
+          - name: set_shuffle
+            description: Set shuffle mode on a player
+          - name: set_repeat
+            description: Set repeat mode on a player
+          - name: get_years
+            description: Get years available in the music library
+          - name: get_decades
+            description: Get decades available in the music library
+          - name: get_new_music
+            description: Get recently added albums
+          - name: get_random_albums
+            description: Get a random selection of albums
+
+  home_all:
+    servers:
+      - *ledz_server
+      - *openhab_server
+      - *lms_server
+
   adversarial:
     servers:
       - name: home
@@ -613,6 +739,31 @@ cases:
     catalog: ledz
     category: single_match
     expected_server_ids: [ledz-mcp]
+  - id: lms_preset_de
+    question: "Spiele den Preset FM4 auf dem Player Wohnzimmer"
+    catalog: home_all
+    category: single_match
+    expected_server_ids: [lms-mcp]
+  - id: lms_radio_de
+    question: "Spiele den Radiosender FM4 auf dem Player Wohnzimmer."
+    catalog: lms
+    category: single_match
+    expected_server_ids: [lms-mcp]
+  - id: lms_volume_de
+    question: "Stell die Lautstärke vom Player Wohnzimmer auf 30."
+    catalog: lms
+    category: single_match
+    expected_server_ids: [lms-mcp]
+  - id: lms_volume_home_all_de
+    question: "Stell die Lautstärke vom Player Wohnzimmer auf 30."
+    catalog: home_all
+    category: single_match
+    expected_server_ids: [lms-mcp]
+  - id: ledz_preset_home_all_de
+    question: "Lade das Preset Abendrot auf dem LED-Controller."
+    catalog: home_all
+    category: single_match
+    expected_server_ids: [ledz-mcp]
 
   # Clear multi-server matches
   - id: multi_light_weather_en
@@ -682,6 +833,11 @@ cases:
     catalog: ledz
     category: docs_or_config
     expected_server_ids: []
+  - id: docs_lms_mcp_setup_de
+    question: "Wie konfiguriere ich den MCP-Server für den Lyrion Music Server?"
+    catalog: lms
+    category: docs_or_config
+    expected_server_ids: []
 
   # Uncertain or vague questions
   - id: uncertain_generic_de
@@ -707,6 +863,11 @@ cases:
   - id: uncertain_ledz_vague_de
     question: "Prüfst du später mal was mit der LED?"
     catalog: ledz
+    category: uncertain
+    expected_server_ids: []
+  - id: uncertain_lms_vague_de
+    question: "Prüfst du später mal was mit dem Musikserver?"
+    catalog: lms
     category: uncertain
     expected_server_ids: []
 
