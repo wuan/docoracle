@@ -57,6 +57,8 @@ request_log:
 
 sources:
   antora_root: ./antora-docs  # Path to your Antora project
+  # disabled_sources:         # Playbook repository URLs to exclude
+  #   - https://git.example.com/doc/example-repo
 ```
 
 Set your LLM API key. You can either:
@@ -240,7 +242,7 @@ only on a trusted network.
 
 A running server checks the store's `store_version.json` marker at the start of
 each `/ask`, `/search`, `/info`, and `/ingest` request. When another process
-(such as `docoracle ingest` in `update.sh`) publishes a new generation, the
+(such as `docoracle update`) publishes a new generation, the
 next request loads the new search state in a worker thread and rebuilds the
 configured answer backend before swapping the in-memory snapshot. In-flight
 requests finish on the snapshot they started with; later requests use the new
@@ -299,9 +301,11 @@ Options:
 
 Re-running `ingest` synchronizes the store incrementally: unchanged chunks are
 kept, changed chunks are replaced, new chunks are added, and removed chunks are
-deleted for components loaded in the run. Only text missing from the embedding
+deleted for components loaded in the run plus components disabled via
+`sources.disabled_sources`. Only text missing from the embedding
 cache is sent to the embedding service. `--test-mode` prints the parsed chunks
-without creating embeddings or writing store files.
+without creating embeddings or writing store files, and respects disabled
+sources.
 
 Prints a usage/cost summary and records the request in SQLite with
 `source="cli"` (test mode does not record a request).
@@ -386,7 +390,22 @@ docoracle components --antora-root antora-docs --clone --target-dir ./all-docs
 
 **Note:** HTTPS URLs are automatically converted to SSH format (e.g.,
 `https://git.example.com/doc/site` → `git@git.example.com:doc/site.git`).
-Use `--https` to keep the original HTTPS URLs.
+Use `--https` to keep the original HTTPS URLs. Sources listed in
+`sources.disabled_sources` are shown with `[disabled]` by `--list-sources` and
+skipped by `--clone`.
+
+### `update`
+
+```bash
+docoracle update
+```
+
+Clones or updates the component repositories listed in the configured Antora
+root's playbook (skipping sources listed in `sources.disabled_sources`), then
+re-ingests documentation using the same configured root.
+When the root has no playbook (single component mode), cloning is skipped and
+ingest still runs. Ingest runs even if a repository fails to clone or update;
+the command then exits non-zero.
 
 ## Project Structure
 
@@ -431,6 +450,24 @@ docoracle/
 ```
 
 ## Configuration
+
+### Source Settings
+
+```yaml
+sources:
+  antora_root: ./antora-docs  # Path to Antora project root or playbook directory
+  disabled_sources:           # Playbook repository URLs to exclude
+    - https://git.example.com/doc/example-repo
+```
+
+Configured entries in `disabled_sources` are matched against playbook source
+URLs after normalization: trailing slashes and `.git` suffixes are ignored,
+and HTTPS and SSH forms of the same host and repository path match. Disabled
+sources are skipped during loading (including `ingest --test-mode`), cloning,
+updating, and listing marks them with `[disabled]`. On the next `ingest`, stored
+chunks belonging to disabled components are removed; remove an entry and
+re-ingest to restore them. Single-component roots without a playbook ignore
+this setting.
 
 ### Embedding Settings
 

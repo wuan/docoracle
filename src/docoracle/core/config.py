@@ -100,6 +100,10 @@ class SourcesConfig(BaseModel):
     """Documentation sources configuration."""
 
     antora_root: str = Field("./antora-docs", description="Path to Antora project root")
+    disabled_sources: list[str] = Field(
+        default_factory=list,
+        description="Repository URLs of playbook sources to exclude from loading and ingestion",
+    )
 
 
 class AntoraSiteConfig(BaseModel):

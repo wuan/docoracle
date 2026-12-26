@@ -76,14 +76,17 @@ def reconcile_chunks(
     stored_chunks: list[Chunk],
     current_chunks: list[Chunk],
     loaded_components: list[str],
+    removed_components: list[str] | None = None,
 ) -> ReconcileResult:
     """Reconcile ``current_chunks`` with ``stored_chunks`` by chunk ID.
 
-    Deletions are limited to ``loaded_components``; stored chunks from
-    components not loaded in this run are carried over unchanged.
+    Deletions are limited to ``loaded_components`` plus any explicitly
+    ``removed_components`` (for example, sources disabled in configuration);
+    stored chunks from components that were neither loaded nor removed are
+    carried over unchanged.
     """
-    loaded = set(loaded_components)
-    if not loaded:
+    deletion_scope = set(loaded_components) | set(removed_components or [])
+    if not deletion_scope:
         raise IngestionError("Cannot synchronize store: no components were loaded")
 
     ensure_unique_chunk_ids(current_chunks, context="ingestion")
@@ -97,7 +100,7 @@ def reconcile_chunks(
     removed = 0
 
     for stored in stored_chunks:
-        if stored.component not in loaded:
+        if stored.component not in deletion_scope:
             reconciled.append(stored)
             continue
         current = current_by_id.get(stored.chunk_id)
@@ -146,6 +149,7 @@ def sync_chunks(
     searcher: HybridSearcher,
     chunks: list[Chunk],
     loaded_components: list[str],
+    removed_components: list[str] | None = None,
     store_dir: str | Path,
     embed_fn: EmbedCallback,
     model: str,
@@ -159,7 +163,12 @@ def sync_chunks(
     the cache and store independently. A no-change fully cached run writes
     neither cache nor store files.
     """
-    reconciled = reconcile_chunks(searcher.chunks, chunks, loaded_components)
+    reconciled = reconcile_chunks(
+        searcher.chunks,
+        chunks,
+        loaded_components,
+        removed_components=removed_components,
+    )
     active_cache = cache if cache is not None else searcher.embedding_cache
 
     embedding_result = embed_with_cache(
@@ -212,9 +221,12 @@ def ingest(
     else:
         loaded_components = sorted({doc.component for doc in documents})
 
-    if not documents and not loaded_components:
+    get_disabled: Any = getattr(loader, "get_disabled_component_names", None)
+    removed_components = list(cast(list[str], get_disabled())) if callable(get_disabled) else []
+
+    if not documents and not loaded_components and not removed_components:
         raise NoDocumentsError(f"No documents found at {getattr(loader, 'antora_root', store_dir)}")
-    if not loaded_components:
+    if not loaded_components and not removed_components:
         raise IngestionError("No components were loaded; refusing to synchronize store")
 
     all_chunks = chunk_documents(
@@ -228,6 +240,7 @@ def ingest(
         searcher=searcher,
         chunks=all_chunks,
         loaded_components=loaded_components,
+        removed_components=removed_components,
         store_dir=store_dir,
         embed_fn=embed_fn,
         model=model,

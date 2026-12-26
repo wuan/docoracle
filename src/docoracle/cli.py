@@ -234,7 +234,10 @@ def ingest(
     chunk_size = chunk_size or pydantic_config.embedding.chunk_size
     overlap = overlap or pydantic_config.embedding.chunk_overlap
 
-    loader = AntoraLoader(antora_root)
+    loader = AntoraLoader(
+        antora_root,
+        disabled_sources=pydantic_config.sources.disabled_sources,
+    )
     searcher = _build_ingest_searcher(pydantic_config)
 
     click.echo(f"Loading documents from {antora_root}...")
@@ -637,6 +640,9 @@ def _print_component_sources(
 ) -> None:
     click.echo("Content sources from playbook:")
     for source in sources:
+        if source.get("disabled"):
+            click.echo(f"  - {source['name']:15} {source['url']} [disabled]")
+            continue
         comp_path = antora_root_path / source["name"]
         status = "✓" if comp_path.exists() else "✗"
         click.echo(f"  {status} {source['name']:15} {source['url']}")
@@ -696,6 +702,8 @@ def _clone_component_repositories(
     updated: list[str] = []
     failed: list[str] = []
     for source in sources:
+        if source.get("disabled"):
+            continue
         comp_name: str = source["name"]
         url: str = source["url"]
         ssh_url = convert_to_ssh(url) if ssh else url
@@ -721,6 +729,50 @@ def _print_clone_summary(
     if failed:
         click.echo(f"  Failed: {len(failed)} ({', '.join(failed)})")
     click.echo(f"\nAll repositories at: {target}")
+
+
+def _sync_components(
+    antora_root_path: Path,
+    *,
+    ssh: bool = True,
+    target_dir: str | None = None,
+    dry_run: bool = False,
+    disabled_sources: list[str] | None = None,
+) -> list[str]:
+    """Clone or update playbook component repositories.
+
+    Returns the names of repositories that failed to clone or update. With no
+    playbook (single component setup), cloning is skipped and an empty list is
+    returned.
+    """
+    loader = AntoraLoader(str(antora_root_path), disabled_sources=disabled_sources)
+
+    playbook = loader._find_playbook()  # type: ignore[attr-defined]
+    if not playbook:
+        click.echo("No playbook found. Single component mode.")
+        return []
+
+    loader._parse_playbook(playbook)  # type: ignore[attr-defined]
+    sources = loader.get_content_sources()
+
+    target = Path(target_dir) if target_dir else antora_root_path
+    target.mkdir(parents=True, exist_ok=True)
+    click.echo(f"Cloning component repositories to: {target}")
+    click.echo(f"Using {'SSH' if ssh else 'HTTPS'} URLs\n")
+    if dry_run:
+        click.echo("Dry run - no repositories will be cloned\n")
+
+    cloned, updated, failed = _clone_component_repositories(
+        sources, target, ssh=ssh, dry_run=dry_run
+    )
+    if dry_run:
+        return []
+
+    _print_clone_summary(target, cloned, updated, failed)
+    docs = loader.load_component()
+    components_loaded = loader.get_loaded_components()
+    click.echo(f"Loaded {len(docs)} documents from {len(components_loaded)} components")
+    return failed
 
 
 @cli.command()
@@ -749,7 +801,8 @@ def components(
     antora_root_str: str = antora_root or pydantic_config.sources.antora_root
     antora_root_path: Path = Path(antora_root_str)
 
-    loader = AntoraLoader(str(antora_root_path))
+    disabled_sources = pydantic_config.sources.disabled_sources
+    loader = AntoraLoader(str(antora_root_path), disabled_sources=disabled_sources)
 
     playbook = loader._find_playbook()  # type: ignore[attr-defined]
     if not playbook:
@@ -769,23 +822,40 @@ def components(
     if not clone:
         return
 
-    target = Path(target_dir) if target_dir else antora_root_path
-    target.mkdir(parents=True, exist_ok=True)
-    click.echo(f"Cloning component repositories to: {target}")
-    click.echo(f"Using {'SSH' if ssh else 'HTTPS'} URLs\n")
-    if dry_run:
-        click.echo("Dry run - no repositories will be cloned\n")
-
-    cloned, updated, failed = _clone_component_repositories(
-        sources, target, ssh=ssh, dry_run=dry_run
+    _sync_components(
+        antora_root_path,
+        ssh=ssh,
+        target_dir=target_dir,
+        dry_run=dry_run,
+        disabled_sources=disabled_sources,
     )
-    if dry_run:
-        return
 
-    _print_clone_summary(target, cloned, updated, failed)
-    docs = loader.load_component()
-    components_loaded = loader.get_loaded_components()
-    click.echo(f"Loaded {len(docs)} documents from {len(components_loaded)} components")
+
+@cli.command()
+@click.pass_context
+def update(ctx: click.Context) -> None:
+    """Clone/update component repositories, then ingest documentation."""
+    config_path = ctx.obj["config"]  # type: ignore[arg-type]
+    pydantic_config = _get_pydantic_config(config_path)
+    antora_root = pydantic_config.sources.antora_root
+
+    failed = _sync_components(
+        Path(antora_root),
+        disabled_sources=pydantic_config.sources.disabled_sources,
+    )
+
+    ctx.invoke(
+        ingest,
+        antora_root=antora_root,
+        chunk_size=None,
+        overlap=None,
+        force=False,
+        test_mode=False,
+    )
+
+    if failed:
+        click.echo(f"Error: failed to clone/update components: {', '.join(failed)}", err=True)
+        ctx.exit(1)
 
 
 def convert_to_ssh(git_url: str) -> str:

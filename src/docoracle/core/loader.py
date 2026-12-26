@@ -16,6 +16,40 @@ from .models import Document
 ANTORA_CONFIG_FILE = "antora.yml"
 
 
+def normalize_repository_url(url: str) -> str:
+    """Normalize a Git repository URL so clone styles compare equal.
+
+    Strips whitespace, trailing slashes, and a trailing ``.git`` suffix, then
+    reduces both ``scheme://[user@]host/path`` and ``git@host:path`` forms to
+    ``host/path``. The host is lowercased; the repository path is kept as-is.
+    """
+    value = url.strip().rstrip("/")
+    if value.endswith(".git"):
+        value = value[:-4]
+    value = value.rstrip("/")
+
+    if "://" in value:
+        _scheme, rest = value.split("://", 1)
+        if "/" in rest:
+            netloc, path = rest.split("/", 1)
+        else:
+            netloc, path = rest, ""
+        host = netloc.rsplit("@", 1)[-1]
+    elif "@" in value and ":" in value:
+        user_host, path = value.split(":", 1)
+        host = user_host.rsplit("@", 1)[-1]
+    elif "/" in value:
+        host, path = value.split("/", 1)
+    else:
+        host, path = value, ""
+
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    host = host.lower()
+    return f"{host}/{path}" if path else host
+
+
 def _split_section_anchor(text: str) -> tuple[str, str | None]:
     """Split a trailing AsciiDoc ``[anchor]`` off a heading title."""
     stripped = text.rstrip(" \t")
@@ -39,14 +73,20 @@ class AntoraLoader:
     - Mixed: playbook with some local, some remote sources
     """
 
-    def __init__(self, antora_root: str = "./antora-docs"):
+    def __init__(
+        self,
+        antora_root: str = "./antora-docs",
+        disabled_sources: list[str] | None = None,
+    ):
         """
         Initialize loader.
 
         Args:
             antora_root: Path to Antora project root or playbook directory
+            disabled_sources: Repository URLs of playbook sources to skip
         """
         self.antora_root = Path(antora_root)
+        self.disabled_sources = list(disabled_sources or [])
         self.component_sources: list[dict[str, Any]] = []
         self.components_loaded: list[str] = []
         self.missing_sources: list[str] = []
@@ -106,6 +146,8 @@ class AntoraLoader:
             # Maybe it's a v1 playbook format
             sources = playbook.get("sources", [])
 
+        disabled_urls = {normalize_repository_url(url) for url in self.disabled_sources}
+
         for source in sources:
             source_dict: dict[str, Any] = {
                 "url": source.get("url", ""),
@@ -118,6 +160,7 @@ class AntoraLoader:
             # URL formats: https://git.xxx/owner/repo or git@git.xxx:owner/repo
             component_name = self._extract_component_name(source_dict["url"])
             source_dict["name"] = component_name
+            source_dict["disabled"] = normalize_repository_url(source_dict["url"]) in disabled_urls
 
             self.component_sources.append(source_dict)
 
@@ -171,6 +214,8 @@ class AntoraLoader:
         all_documents: list[Document] = []
 
         for source in self.component_sources:
+            if source.get("disabled"):
+                continue
             component_name = source["name"]
             possible_paths = self._possible_component_paths(component_name)
             component_dir = self._locate_component_dir(component_name, possible_paths)
@@ -446,3 +491,34 @@ class AntoraLoader:
     def get_missing_sources(self) -> list[str]:
         """Get names of playbook sources that could not be located locally."""
         return self.missing_sources
+
+    def get_disabled_component_names(self) -> list[str]:
+        """Get component names for playbook sources disabled in configuration."""
+        names: list[str] = []
+        for source in self.component_sources:
+            if not source.get("disabled"):
+                continue
+            name = self._resolve_source_component_name(source["name"])
+            if name not in names:
+                names.append(name)
+        return names
+
+    def _resolve_source_component_name(self, source_name: str) -> str:
+        """Resolve a disabled source to its component name.
+
+        Prefers the local checkout's ``antora.yml`` name/title and falls back
+        to the URL-derived source name when no local checkout is present.
+        """
+        candidates = self._possible_component_paths(source_name)
+        if self._root_matches_component(source_name):
+            candidates.append(self.antora_root)
+        for path in candidates:
+            antora_yml = path / ANTORA_CONFIG_FILE
+            if not antora_yml.is_file():
+                continue
+            with open(antora_yml) as f:
+                config: dict[str, Any] = yaml.safe_load(f) or {}
+            name = config.get("name") or config.get("title")
+            if name:
+                return str(name)
+        return source_name

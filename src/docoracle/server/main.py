@@ -610,7 +610,10 @@ async def ingest(
         _retain_request_trace(http_request, trace)
         state = await _get_state()
         searcher = state.searcher
-        loader = AntoraLoader(request.antora_root)
+        loader = AntoraLoader(
+            request.antora_root,
+            disabled_sources=config.sources.disabled_sources,
+        )
         llm_client: StructuredLLMClient | None = None
         collector = UsageCollector()
         details: dict[str, Any] = {

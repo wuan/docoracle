@@ -446,7 +446,7 @@ def test_ingest_synchronizes_store_and_updates_live_state(
 
 def test_ingest_without_documents_returns_404(client: TestClient, fake_parts, monkeypatch):
     class EmptyLoader:
-        def __init__(self, root: str):
+        def __init__(self, root: str, disabled_sources: list[str] | None = None):
             pass
 
         def load_component(self):
