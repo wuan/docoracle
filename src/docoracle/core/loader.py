@@ -64,6 +64,20 @@ def _split_section_anchor(text: str) -> tuple[str, str | None]:
     return stripped[:open_index].rstrip(" \t"), anchor
 
 
+def _normalize_version(version: Any) -> str | None:
+    """Convert an ``antora.yml`` version to the string Antora publishes.
+
+    YAML parses unquoted versions such as ``2.0`` as numbers. Antora stringifies
+    them in JavaScript, which drops a zero fraction (``2.0`` becomes ``2``), and
+    site URLs must match.
+    """
+    if version is None:
+        return None
+    if isinstance(version, float) and version.is_integer():
+        version = int(version)
+    return str(version)
+
+
 class AntoraLoader:
     """Loads AsciiDoc documents from Antora project structure.
 
@@ -344,7 +358,7 @@ class AntoraLoader:
             # separately for breadcrumbs / UI.
             self.component_name = config.get("name") or config.get("title")
             self.component_title = config.get("title")
-            self.component_version = config.get("version")
+            self.component_version = _normalize_version(config.get("version"))
 
             if not self.component_name:
                 name_config = config.get("asciidoc", {}).get("config", {})

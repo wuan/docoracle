@@ -77,6 +77,26 @@ def test_load_component(temp_antora_project):
     assert "Page 1" in doc.content
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2.0", "2"),  # Antora publishes unquoted 2.0 as "2"
+        ("1.5", "1.5"),
+        ("3", "3"),
+        ("0", "0"),
+        ("'2.0'", "2.0"),
+        ("2024-01-31", "2024-01-31"),
+        ("~", "latest"),
+    ],
+)
+def test_yaml_version_is_normalized_to_antora_string(temp_antora_project, raw, expected):
+    (Path(temp_antora_project) / "antora.yml").write_text(f"name: demo\nversion: {raw}\n")
+
+    documents = AntoraLoader(temp_antora_project).load_component()
+
+    assert [doc.version for doc in documents] == [expected]
+
+
 def test_extract_sections(temp_antora_project):
     """Test section extraction from AsciiDoc."""
     loader = AntoraLoader(temp_antora_project)
