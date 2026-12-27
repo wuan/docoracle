@@ -1,6 +1,7 @@
 """CLI interface for DocOracle."""
 
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -659,22 +660,60 @@ def _print_component_sources(
     click.echo(f"\nTo index all components, clone them to: {antora_root_path}")
 
 
+def _playbook_branch(source: dict[str, Any]) -> str | None:
+    """Return the one branch a playbook source selects, or ``None`` for the default.
+
+    Only a single checkout per repository is indexed, so sources selecting
+    several branches or a pattern get a warning.
+    """
+    raw = source.get("branches", "HEAD")
+    names = [str(name).strip() for name in (raw if isinstance(raw, list) else str(raw).split(","))]  # type: ignore[misc]
+    names = [name for name in names if name]
+    if names in ([], ["HEAD"], ["."]):
+        return None
+    if len(names) == 1 and not re.search(r"[*?!{}()\[\]~^]", names[0]):
+        return names[0]
+    click.echo(
+        f"  Warning: {source['name']} selects branches {', '.join(names)}; "
+        "only the checked-out branch is indexed"
+    )
+    return None
+
+
+def _warn_branch_mismatch(comp_name: str, comp_dir: Path, branch: str) -> None:
+    result = subprocess.run(
+        ["git", "-C", str(comp_dir), "branch", "--show-current"],
+        capture_output=True,
+        text=True,
+    )
+    current = result.stdout.strip()
+    if result.returncode == 0 and current != branch:
+        click.echo(
+            f"  Warning: {comp_name} is on {current or 'a detached HEAD'}, "
+            f"but the playbook selects {branch}"
+        )
+
+
 def _sync_component_repo(
     comp_name: str,
     comp_dir: Path,
     ssh_url: str,
     *,
     dry_run: bool,
+    branch: str | None = None,
 ) -> str:
+    branch_args = [f"--branch={branch}"] if branch else []
     if dry_run:
         if comp_dir.exists():
             click.echo(f"  [DRY] git -C {comp_dir} pull")
         else:
-            click.echo(f"  [DRY] git clone {ssh_url} {comp_name}")
+            click.echo(f"  [DRY] {' '.join(['git clone', *branch_args, ssh_url, comp_name])}")
         return "dry_run"
     try:
         if comp_dir.exists():
             click.echo(f"  Updating {comp_name}...")
+            if branch:
+                _warn_branch_mismatch(comp_name, comp_dir, branch)
             result = subprocess.run(
                 ["git", "-C", str(comp_dir), "pull"],
                 capture_output=True,
@@ -687,7 +726,7 @@ def _sync_component_repo(
             return "failed"
         click.echo(f"  Cloning {comp_name}...")
         result = subprocess.run(
-            ["git", "clone", ssh_url, str(comp_dir)],
+            ["git", "clone", *branch_args, ssh_url, str(comp_dir)],
             capture_output=True,
             text=True,
         )
@@ -717,7 +756,13 @@ def _clone_component_repositories(
         comp_name: str = source["name"]
         url: str = source["url"]
         ssh_url = convert_to_ssh(url) if ssh else url
-        outcome = _sync_component_repo(comp_name, target / comp_name, ssh_url, dry_run=dry_run)
+        outcome = _sync_component_repo(
+            comp_name,
+            target / comp_name,
+            ssh_url,
+            dry_run=dry_run,
+            branch=_playbook_branch(source),
+        )
         if outcome == "cloned":
             cloned.append(comp_name)
         elif outcome == "updated":

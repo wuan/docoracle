@@ -279,7 +279,7 @@ def test_clone_skips_disabled_sources(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     synced: list[str] = []
 
-    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run):
+    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run, branch=None):
         synced.append(comp_name)
         return "updated"
 
@@ -305,7 +305,7 @@ def test_update_skips_disabled_sources_before_ingest(
     )
     synced: list[str] = []
 
-    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run):
+    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run, branch=None):
         synced.append(comp_name)
         return "updated"
 

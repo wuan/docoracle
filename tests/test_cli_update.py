@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -92,7 +93,7 @@ def test_update_syncs_components_before_ingest(tmp_path: Path, monkeypatch: pyte
     antora_root = _write_antora_root(tmp_path, playbook=True)
     config = _write_config(tmp_path, antora_root, tmp_path / "store")
 
-    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run):
+    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run, branch=None):
         FakeLLMClient.events.append("sync")
         return "updated"
 
@@ -134,7 +135,7 @@ def test_update_failed_clone_still_ingests_then_exits_nonzero(
     antora_root = _write_antora_root(tmp_path, playbook=True)
     config = _write_config(tmp_path, antora_root, tmp_path / "store")
 
-    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run):
+    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run, branch=None):
         return "failed"
 
     monkeypatch.setattr(cli_module, "_sync_component_repo", fake_sync)
@@ -154,7 +155,7 @@ def test_update_returns_nonzero_when_ingest_raises(tmp_path: Path, monkeypatch: 
     config = _write_config(tmp_path, antora_root, tmp_path / "store")
     FakeLLMClient.fail_embedding = True
 
-    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run):
+    def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run, branch=None):
         return "updated"
 
     monkeypatch.setattr(cli_module, "_sync_component_repo", fake_sync)
@@ -163,3 +164,47 @@ def test_update_returns_nonzero_when_ingest_raises(tmp_path: Path, monkeypatch: 
 
     assert result.exit_code != 0
     assert isinstance(result.exception, RuntimeError)
+
+
+@pytest.mark.parametrize(
+    ("branches", "expected", "warns"),
+    [
+        ("HEAD", None, False),
+        (["."], None, False),
+        ("main", "main", False),
+        (["release/2.x"], "release/2.x", False),
+        (["v1", "v2"], None, True),
+        ("v1, v2", None, True),
+        ("v*", None, True),
+    ],
+)
+def test_playbook_branch_selection(capsys, branches, expected, warns):
+    assert cli_module._playbook_branch({"name": "app", "branches": branches}) == expected
+    assert ("only the checked-out branch" in capsys.readouterr().out) is warns
+
+
+def test_clone_uses_playbook_branch_and_update_warns_on_mismatch(tmp_path: Path, capsys):
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+        command = ["git", *identity, *args]
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+    origin = tmp_path / "origin"
+    git("init", "-b", "main", str(origin))
+    git("-C", str(origin), "commit", "--no-gpg-sign", "--allow-empty", "-m", "init")
+    git("-C", str(origin), "branch", "docs")
+    target = tmp_path / "app"
+
+    def sync(branch: str) -> str:
+        return cli_module._sync_component_repo(
+            "app", target, str(origin), dry_run=False, branch=branch
+        )
+
+    assert sync("docs") == "cloned"
+    assert git("-C", str(target), "branch", "--show-current") == "docs"
+    assert sync("docs") == "updated"
+    assert "Warning" not in capsys.readouterr().out
+
+    assert sync("main") == "updated"
+    assert "app is on docs, but the playbook selects main" in capsys.readouterr().out
+    assert git("-C", str(target), "branch", "--show-current") == "docs"
