@@ -95,7 +95,25 @@ class SemanticIndex:
             return []
 
         query = np.array([query_embedding], dtype=np.float32)
-        distances, indices = self.index.search(query, k * 10)  # type: ignore[arg-type]
+        selector: Any = None
+        if filters and chunk_resolver is not None:
+            # Restrict the search itself: filtering its results afterwards
+            # misses matches that are not among the overall nearest vectors.
+            matching = [
+                i
+                for i in range(len(self._chunk_ids))
+                if self._resolve_search_hit(i, chunk_resolver, filters) is not None
+            ]
+            if not matching:
+                return []
+            selector = faiss.IDSelectorBatch(np.array(matching, dtype=np.int64))  # type: ignore[call-arg]
+        if isinstance(self.index, faiss.IndexIVFFlat):  # type: ignore[arg-type]
+            # Scan every list; probing only some loses results to save well
+            # under a millisecond at this scale.
+            params: Any = faiss.SearchParametersIVF(sel=selector, nprobe=self.index.nlist)  # type: ignore[call-arg]
+        else:
+            params = faiss.SearchParameters(sel=selector)  # type: ignore[call-arg]
+        distances, indices = self.index.search(query, k * 10, params=params)  # type: ignore[arg-type]
         results = self._collect_matches(
             indices[0],  # type: ignore[index]
             distances[0],  # type: ignore[index]

@@ -7,6 +7,7 @@ import pytest
 
 from docoracle.core.hybrid_searcher import HybridSearcher
 from docoracle.core.models import Chunk
+from docoracle.core.semantic_index import SemanticIndex
 
 
 @pytest.fixture
@@ -154,3 +155,35 @@ def test_search_respects_module_filter_across_both_paths(fixture_searcher):
         filters={"module": "special"},
     )
     assert all(r.chunk.module == "special" for r in results)
+
+
+@pytest.mark.parametrize("count", [2000, 10_000])
+def test_semantic_search_is_exact_with_and_without_filters(count: int):
+    """10,000 vectors switch the index from flat to IVF."""
+    rng = np.random.default_rng(0)
+    vectors = rng.normal(size=(count, 16)).astype("float32")
+    chunks = [
+        Chunk(
+            text="t",
+            chunk_id=str(i),
+            module="rare" if i % 500 == 0 else "common",
+            component="c",
+            version="1",
+            page_id="p",
+        )
+        for i in range(count)
+    ]
+    index = SemanticIndex()
+    index.add(chunks, vectors.tolist())
+    rare = np.arange(0, count, 500)
+
+    for query in rng.normal(size=(20, 16)).astype("float32"):
+        distances = ((vectors - query) ** 2).sum(axis=1)
+
+        def ids(filters, query=query):
+            hits = index.search(query.tolist(), 3, filters, lambda i: chunks[int(i)])
+            return [int(hit.chunk.chunk_id) for hit in hits]
+
+        assert ids(None) == np.argsort(distances)[:3].tolist()
+        assert ids({"module": "rare"}) == rare[np.argsort(distances[rare])[:3]].tolist()
+    assert ids({"module": "missing"}) == []
