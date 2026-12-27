@@ -153,7 +153,7 @@ def test_update_failed_clone_still_ingests_then_exits_nonzero(
 def test_update_returns_nonzero_when_ingest_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     antora_root = _write_antora_root(tmp_path, playbook=True)
     config = _write_config(tmp_path, antora_root, tmp_path / "store")
-    FakeLLMClient.fail_embedding = True
+    monkeypatch.setattr(FakeLLMClient, "fail_embedding", True)
 
     def fake_sync(comp_name, comp_dir, ssh_url, *, dry_run, branch=None):
         return "updated"

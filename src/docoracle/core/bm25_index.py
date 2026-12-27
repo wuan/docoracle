@@ -437,15 +437,8 @@ class BM25Index:
 
         results: list[ScoredChunk] = []
         for idx in order:  # type: ignore[assignment]
-            if idx >= len(self._chunk_ids):
-                continue
-            chunk_id = self._chunk_ids[idx]  # type: ignore[index]
-            chunk: Chunk | None = None
-            if chunk_resolver is not None:
-                chunk = chunk_resolver(chunk_id)
+            chunk = self._resolve_scored_chunk(idx, filters, chunk_resolver)
             if chunk is None:
-                continue
-            if filters and not matches_filters(chunk, filters):
                 continue
             results.append(
                 ScoredChunk(
@@ -458,6 +451,24 @@ class BM25Index:
                 break
 
         return results
+
+    def _resolve_scored_chunk(
+        self,
+        idx: Any,
+        filters: dict[str, Any] | None,
+        chunk_resolver: Any | None,
+    ) -> Chunk | None:
+        if idx >= len(self._chunk_ids):
+            return None
+        chunk_id = self._chunk_ids[idx]  # type: ignore[index]
+        chunk: Chunk | None = None
+        if chunk_resolver is not None:
+            chunk = chunk_resolver(chunk_id)
+        if chunk is None:
+            return None
+        if filters and not matches_filters(chunk, filters):
+            return None
+        return chunk
 
     def _expand_compound_tokens(self, query_tokens: list[str]) -> list[str]:
         """Add corpus tokens that are compound-related to query tokens.

@@ -81,7 +81,7 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
 
     # Convert inline links
     # AsciiDoc: https://url[text] -> [text](https://url)
-    content = re.sub(r"(\w\w*://[^\s\[]+)\[([^\]\n]*)\]", r"[\2](\1)", content)
+    content = _convert_inline_links(content)
 
     # Convert xref macros
     # AsciiDoc: xref:[module::]path/page.adoc[label]  -> [label](page)
@@ -128,6 +128,49 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
     content = re.sub(r"\n{3,}", "\n\n", content)
 
     return content.strip()
+
+
+def _convert_inline_links(content: str) -> str:
+    """Convert AsciiDoc inline links ``scheme://url[text]`` to Markdown."""
+    parts: list[str] = []
+    cursor = 0
+    search_pos = 0
+    while True:
+        scheme_sep = content.find("://", search_pos)
+        if scheme_sep == -1:
+            break
+        search_pos = scheme_sep + 1
+        scheme_start = scheme_sep
+        while scheme_start > 0 and (
+            content[scheme_start - 1].isalnum() or content[scheme_start - 1] == "_"
+        ):
+            scheme_start -= 1
+        if scheme_start == scheme_sep or scheme_start < cursor:
+            continue
+        path_end = scheme_sep + 3
+        while (
+            path_end < len(content) and not content[path_end].isspace() and content[path_end] != "["
+        ):
+            path_end += 1
+        if path_end == scheme_sep + 3 or path_end >= len(content) or content[path_end] != "[":
+            continue
+        label_start = path_end + 1
+        label_end = content.find("]", label_start)
+        if label_end == -1:
+            continue
+        newline = content.find("\n", label_start)
+        if newline != -1 and newline < label_end:
+            continue
+        url = content[scheme_start:path_end]
+        label = content[label_start:label_end]
+        parts.append(content[cursor:scheme_start])
+        parts.append(f"[{label}]({url})")
+        cursor = label_end + 1
+        search_pos = cursor
+    if cursor == 0:
+        return content
+    parts.append(content[cursor:])
+    return "".join(parts)
 
 
 def _convert_heading(match: "re.Match[str]") -> str:

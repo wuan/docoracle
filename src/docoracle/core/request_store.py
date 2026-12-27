@@ -108,7 +108,6 @@ class RequestStore:
             breakdown = []
         try:
             self._insert(
-                created_at=datetime.now(UTC).isoformat(),
                 kind=kind,
                 source=source,
                 status=status,
@@ -137,7 +136,6 @@ class RequestStore:
     def _insert(
         self,
         *,
-        created_at: str,
         kind: str,
         source: str,
         status: str,
@@ -172,7 +170,7 @@ class RequestStore:
                 )
                 """,
                 (
-                    created_at,
+                    datetime.now(UTC).isoformat(),
                     kind,
                     source,
                     status,

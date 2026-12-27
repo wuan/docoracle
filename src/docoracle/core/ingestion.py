@@ -116,11 +116,32 @@ def reconcile_chunks(
     current_by_id = {chunk.chunk_id: chunk for chunk in current_chunks}
     stored_ids = {chunk.chunk_id for chunk in stored_chunks}
 
-    reconciled: list[Chunk] = []
+    reconciled, changed, removed = _reconcile_stored_chunks(
+        stored_chunks, current_by_id, deletion_scope, unreadable
+    )
     added = 0
+    for current in current_chunks:
+        if current.chunk_id not in stored_ids:
+            reconciled.append(current)
+            added += 1
+
+    return ReconcileResult(
+        chunks=reconciled,
+        added=added,
+        changed=changed,
+        removed=removed,
+    )
+
+
+def _reconcile_stored_chunks(
+    stored_chunks: list[Chunk],
+    current_by_id: dict[str, Chunk],
+    deletion_scope: set[str],
+    unreadable: set[tuple[str, str]],
+) -> tuple[list[Chunk], int, int]:
+    reconciled: list[Chunk] = []
     changed = 0
     removed = 0
-
     for stored in stored_chunks:
         if stored.component not in deletion_scope:
             reconciled.append(stored)
@@ -137,18 +158,7 @@ def reconcile_chunks(
         else:
             reconciled.append(current)
             changed += 1
-
-    for current in current_chunks:
-        if current.chunk_id not in stored_ids:
-            reconciled.append(current)
-            added += 1
-
-    return ReconcileResult(
-        chunks=reconciled,
-        added=added,
-        changed=changed,
-        removed=removed,
-    )
+    return reconciled, changed, removed
 
 
 def chunk_documents(

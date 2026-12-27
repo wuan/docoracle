@@ -7,7 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -588,8 +588,8 @@ async def get_history(
     source: Literal["http", "cli"] | None = None,
     status: Literal["ok", "error"] | None = None,
     q: str | None = None,
-    limit: int = Query(default=HISTORY_LIMIT_DEFAULT, ge=1),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1)] = HISTORY_LIMIT_DEFAULT,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict[str, Any]:
     """Browse recorded requests from the SQLite request log."""
     config = _get_config()

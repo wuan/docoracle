@@ -463,6 +463,15 @@ def ask(
             trace_id=trace.trace_id,
         )
 
+    _echo_ask_result(result, collector, show_sources, show_context)
+
+
+def _echo_ask_result(
+    result: dict[str, Any],
+    collector: UsageCollector,
+    show_sources: bool,
+    show_context: bool,
+) -> None:
     click.echo(f"\nAnswer:\n{result['answer']}")
     usage_payload: UsageSummary | dict[str, Any] = collector.summary
     raw_usage = result.get("usage")

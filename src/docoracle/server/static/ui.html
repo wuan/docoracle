@@ -616,7 +616,7 @@
             display: grid;
             grid-template-columns: max-content 1fr;
             gap: 0.3rem 0.75rem;
-            word-break: break-word;
+            overflow-wrap: break-word;
         }
 
         .history-details-label {
@@ -832,12 +832,12 @@
                 `);
             }
 
-            const citationDetails =
-                Array.isArray(data.citation_details) && data.citation_details.length > 0
-                    ? data.citation_details
-                    : Array.isArray(data.citations)
-                      ? data.citations.map(c => ({ citation: c }))
-                      : [];
+            let citationDetails = [];
+            if (Array.isArray(data.citation_details) && data.citation_details.length > 0) {
+                citationDetails = data.citation_details;
+            } else if (Array.isArray(data.citations)) {
+                citationDetails = data.citations.map(c => ({ citation: c }));
+            }
             if (citationDetails.length > 0) {
                 const chips = citationDetails
                     .filter(entry => {

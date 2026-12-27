@@ -684,8 +684,9 @@ def test_failed_ingest_keeps_finished_embeddings(tmp_path: Path):
                 raise RuntimeError("rate limited")
             return super().embed_batch(texts, batch_size)
 
+    failing_embedder = FailingEmbedder()
     with pytest.raises(RuntimeError, match="rate limited"):
-        _run_ingest(site, store, FailingEmbedder())
+        _run_ingest(site, store, failing_embedder)
     assert not (store / "chunks.pkl").exists()
 
     embedder = FakeEmbedder()
@@ -773,8 +774,9 @@ def test_missing_modules_directory_does_not_empty_the_store(tmp_path: Path):
     _run_ingest(site, store, FakeEmbedder())
     shutil.rmtree(site / "modules")
 
+    embedder = FakeEmbedder()
     with pytest.raises(IngestionError):
-        _run_ingest(site, store, FakeEmbedder())
+        _run_ingest(site, store, embedder)
 
     searcher = HybridSearcher()
     searcher.load(str(store))

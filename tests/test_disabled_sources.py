@@ -375,7 +375,8 @@ def test_disabling_source_deletes_chunks_while_missing_local_is_retained(tmp_pat
     assert set(first.components_loaded) == {"comp-a", "comp-b", "comp-c"}  # type: ignore[attr-defined]
     comp_b_ids = {chunk.chunk_id for chunk in searcher.chunks if chunk.component == "comp-b"}
     comp_c_ids = {chunk.chunk_id for chunk in searcher.chunks if chunk.component == "comp-c"}
-    assert comp_b_ids and comp_c_ids
+    assert comp_b_ids
+    assert comp_c_ids
 
     # comp-b is disabled; comp-c is merely missing locally.
     import shutil
@@ -417,7 +418,8 @@ def test_all_playbook_sources_disabled_can_still_empty_store(tmp_path: Path):
 
     searcher, first = _run_ingest(site, store)
     total = first.total_chunks  # type: ignore[attr-defined]
-    assert total > 0 and searcher.chunks
+    assert total > 0
+    assert searcher.chunks
 
     searcher2, second = _run_ingest(site, store, disabled_sources=disabled)
     assert second.documents_loaded == 0  # type: ignore[attr-defined]

@@ -781,14 +781,16 @@ class TestEmbeddingRequests:
 
     def test_gives_up_after_limited_attempts(self, mock_config, embed_api):
         api = embed_api(*[429] * 10)
+        client = _make_client(mock_config)
         with pytest.raises(requests.HTTPError):
-            _make_client(mock_config).embed(["a", "b"])
+            client.embed(["a", "b"])
         assert len(api.payloads) == 5
 
     def test_client_errors_are_not_retried(self, mock_config, embed_api):
         api = embed_api(401)
+        client = _make_client(mock_config)
         with pytest.raises(requests.HTTPError):
-            _make_client(mock_config).embed(["a", "b"])
+            client.embed(["a", "b"])
         assert len(api.payloads) == 1
 
 
