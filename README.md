@@ -899,7 +899,7 @@ Each chunk stores metadata that allows linking back to the original documentatio
 - `module`: Antora module name
 - `component`: Component name from antora.yml
 - `version`: Component version
-- `page_id`: Antora page ID (e.g., `module:pages:installation`)
+- `page_id`: Antora page ID (e.g., `module:pages:installation`, or `module:pages:guides/installation` for a page in a subfolder)
 - `section_id`: AsciiDoc section ID
 
 Chunks expose a compact, human-readable citation label built from the component

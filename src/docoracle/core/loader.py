@@ -410,9 +410,11 @@ class AntoraLoader:
             # Extract page role
             page_role = metadata.get("page-role")
 
-            # Generate page ID (Antora format: module:pages:filename-without-ext)
-            stem = file_path.stem.replace("-", "_")
-            page_id = f"{module}:pages:{stem}"
+            # Generate page ID (module:pages:path-without-ext). The folder is
+            # included because filenames repeat across folders.
+            pages_dir = self.antora_root / "modules" / module / "pages"
+            page_path = file_path.relative_to(pages_dir).with_suffix("").as_posix()
+            page_id = f"{module}:pages:{page_path.replace('-', '_')}"
 
             # Extract sections with IDs
             sections = self._extract_sections(raw_content)

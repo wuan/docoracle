@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from docoracle.core.ingestion import chunk_documents
 from docoracle.core.loader import AntoraLoader
 from docoracle.core.models import Document
 
@@ -292,3 +293,28 @@ def test_heading_markup_does_not_drop_section_text(temp_antora_project, heading,
     chunks = AntoraLoader(temp_antora_project).load_component()[0].to_chunks()
     assert [(c.section_id, c.section_title) for c in chunks] == [(section_id, title)]
     assert chunks[0].text.endswith("\n\nbody text")
+
+
+# =============================================================================
+# PAGE IDS
+# =============================================================================
+
+
+def test_same_filename_and_title_in_different_folders(temp_antora_project):
+    pages = Path(temp_antora_project) / "modules" / "module-a" / "pages"
+    for folder in ("", "guides", "guides/setup", "reference"):
+        (pages / folder).mkdir(exist_ok=True)
+        (pages / folder / "index.adoc").write_text(f"= Overview\n\ntext in '{folder}'\n")
+    documents = [
+        doc for doc in AntoraLoader(temp_antora_project).load_component() if doc.title == "Overview"
+    ]
+
+    chunks = chunk_documents(documents, chunk_size=512, overlap=50)
+
+    assert {chunk.page_id: chunk.text.rsplit("\n\n", 1)[1] for chunk in chunks} == {
+        "module-a:pages:index": "text in ''",
+        "module-a:pages:guides/index": "text in 'guides'",
+        "module-a:pages:guides/setup/index": "text in 'guides/setup'",
+        "module-a:pages:reference/index": "text in 'reference'",
+    }
+    assert len({chunk.get_link() for chunk in chunks}) == 4
