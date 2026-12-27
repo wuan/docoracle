@@ -24,8 +24,12 @@ REPORT_KEY: pytest.StashKey[EvalReport] = pytest.StashKey()
 def eval_report(pytestconfig: pytest.Config) -> EvalReport:
     load_dotenv()
     config = get_config()
-    api_key = resolve_api_key(config)
-    model = build_chat_model(config.generation.model, config.llm.api_url, api_key)
+    model = build_chat_model(
+        config.generation.model,
+        config.llm.api_url,
+        resolve_api_key(config, chat=True),
+        config.llm.timeout,
+    )
     classifier = RecordingRoutingClassifier(model, config)
     report = run_evaluation(
         classifier,
