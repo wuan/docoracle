@@ -329,35 +329,28 @@ def _resolve_env_var(value: Any) -> Any:
     return value
 
 
-def resolve_api_key(config: "Config") -> str:
-    """Resolve the LLM API key from config, with environment fallback.
+def resolve_api_key(config: "Config", *, chat: bool = False) -> str:
+    """Resolve the API key for embeddings, or for chat models with ``chat=True``.
 
     Lookup order:
-      1. ``config.embedding.api_key`` if set (literal or ``${VAR}`` syntax).
-      2. ``config.llm.api_key`` if set (literal or ``${VAR}`` syntax).
+      1. ``config.embedding.api_key`` (``config.llm.api_key`` for chat).
+      2. ``config.llm.api_key`` (``config.embedding.api_key`` for chat).
       3. ``LLM_API_KEY`` environment variable.
       4. ``MISTRAL_API_KEY`` environment variable (backward compatibility).
+
+    Config values may be literal or use ``${VAR}`` syntax.
 
     Raises:
         ValueError: if no key is found anywhere.
     """
-    # Try embedding API key first
-    api_key = config.embedding.api_key
-    if api_key and api_key.startswith("${") and api_key.endswith("}"):
-        env_var = api_key[2:-1]
-        api_key = os.environ.get(env_var)
-
-    if api_key:
-        return api_key
-
-    # Try LLM API key
-    api_key = config.llm.api_key
-    if api_key and api_key.startswith("${") and api_key.endswith("}"):
-        env_var = api_key[2:-1]
-        api_key = os.environ.get(env_var)
-
-    if api_key:
-        return api_key
+    candidates = [config.embedding.api_key, config.llm.api_key]
+    if chat:
+        candidates.reverse()
+    for api_key in candidates:
+        if api_key and api_key.startswith("${") and api_key.endswith("}"):
+            api_key = os.environ.get(api_key[2:-1])
+        if api_key:
+            return api_key
 
     # Try environment variables
     if env_key := os.environ.get("LLM_API_KEY") or os.environ.get("MISTRAL_API_KEY"):

@@ -43,6 +43,7 @@ def _make_client(config):
     client = StructuredLLMClient.__new__(StructuredLLMClient)
     client.config = config
     client.api_key = "test-key"
+    client.chat_api_key = "test-key"
     client.api_url = config.llm.api_url
     client.timeout = config.llm.timeout
     client.embedding_model = config.embedding.model
@@ -789,3 +790,21 @@ class TestEmbeddingRequests:
         with pytest.raises(requests.HTTPError):
             _make_client(mock_config).embed(["a", "b"])
         assert len(api.payloads) == 1
+
+
+class TestChatSettings:
+    def test_separate_chat_and_embedding_keys(self, tmp_path):
+        config = tmp_path / "config.yaml"
+        config.write_text("embedding:\n  api_key: embed-key\nllm:\n  api_key: chat-key\n")
+        client = StructuredLLMClient(str(config))
+        assert client._headers()["Authorization"] == "Bearer embed-key"
+        assert client._resolve_model(None).client.api_key == "chat-key"
+
+    def test_single_key_is_used_for_both(self, mock_config):
+        mock_config.embedding.api_key = "only-key"
+        assert resolve_api_key(mock_config, chat=True) == "only-key"
+        assert resolve_api_key(mock_config) == "only-key"
+
+    def test_configured_timeout_applies_to_chat_requests(self, mock_config):
+        mock_config.llm.timeout = 7
+        assert _make_client(mock_config)._resolve_model(None).settings == {"timeout": 7}

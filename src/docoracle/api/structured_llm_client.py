@@ -69,16 +69,19 @@ def _model_name(value: str) -> str:
     return tail or value
 
 
-def build_chat_model(name: str, api_url: str, api_key: str) -> Model:
+def build_chat_model(name: str, api_url: str, api_key: str, timeout: float) -> Model:
     """Return a ``Model`` for ``name`` using an OpenAI-compatible base URL.
 
     Shared by :class:`StructuredLLMClient` and the pydantic-ai agent so both
     use the same provider setup. We only depend on the bundled OpenAI
     provider, which already speaks to any OpenAI-compatible REST endpoint
-    via ``base_url`` — Mistral's ``/v1`` API is one of those.
+    via ``base_url`` — Mistral's ``/v1`` API is one of those. ``timeout`` is the
+    default per-request timeout in seconds.
     """
     provider = OpenAIProvider(base_url=api_url, api_key=api_key)
-    return OpenAIChatModel(_model_name(name), provider=provider)
+    return OpenAIChatModel(
+        _model_name(name), provider=provider, settings=ModelSettings(timeout=timeout)
+    )
 
 
 class StructuredLLMClient:
@@ -87,6 +90,7 @@ class StructuredLLMClient:
     def __init__(self, config_path: str = "config.yaml"):
         self.config: Config = get_config(config_path)
         self.api_key = resolve_api_key(self.config)
+        self.chat_api_key = resolve_api_key(self.config, chat=True)
         self.api_url = self.config.llm.api_url
         self.timeout = self.config.llm.timeout
         self.embedding_model = self.config.embedding.model
@@ -143,7 +147,7 @@ class StructuredLLMClient:
         OpenAI-compatible REST endpoint via ``base_url`` — Mistral's
         ``/v1`` API is one of those, so ``OpenAIChatModel`` is enough.
         """
-        return build_chat_model(name, self.api_url, self.api_key)
+        return build_chat_model(name, self.api_url, self.chat_api_key, self.timeout)
 
     def _model_settings(self, temperature: float | None, max_tokens: int | None) -> ModelSettings:
         settings: ModelSettings = {}

@@ -384,7 +384,8 @@ class QAAgent:
         model = build_chat_model(
             self.config.generation.model,
             self.config.llm.api_url,
-            resolve_api_key(self.config),
+            resolve_api_key(self.config, chat=True),
+            self.config.llm.timeout,
         )
         named_toolsets = list(toolsets or [])
         self.mcp_toolsets: list[AbstractToolset[RetrievalState]] = [

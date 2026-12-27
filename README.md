@@ -600,7 +600,8 @@ generation:
 
 llm:
   api_url: https://api.mistral.ai/v1  # Base URL for LLM API
-  timeout: 120           # API timeout in seconds
+  timeout: 120           # Timeout per API request in seconds
+  # api_key: ${CHAT_API_KEY}  # Only if chat needs a different key than embedding.api_key
 ```
 
 Any vendor with an OpenAI-compatible endpoint works here — the client

@@ -199,6 +199,7 @@ def _make_structured_client_with_model(config: Config, model: FunctionModel) -> 
     client = StructuredLLMClient.__new__(StructuredLLMClient)
     client.config = config
     client.api_key = "test-key"
+    client.chat_api_key = "test-key"
     client.api_url = config.llm.api_url
     client.timeout = config.llm.timeout
     client.embedding_model = config.embedding.model
