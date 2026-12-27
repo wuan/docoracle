@@ -720,3 +720,62 @@ def test_changed_bm25_settings_rebuild_the_index_without_embedding(tmp_path: Pat
     stored = HybridSearcher()
     stored.load(str(store))
     assert (stored.bm25.k1, stored.bm25.stemming, len(stored.bm25)) == (2.0, "none", 1)
+
+
+def test_unreadable_page_keeps_its_stored_chunks(tmp_path: Path):
+    pages = {
+        name: f"= {name}\n\n{name} body\n" for name in ("bad.adoc", "sub/bad.adoc", "gone.adoc")
+    }
+    site = _write_component(tmp_path, "comp", pages)
+    store = tmp_path / "store"
+    _run_ingest(site, store, FakeEmbedder())
+    pages_dir = site / "modules" / "ROOT" / "pages"
+    (pages_dir / "bad.adoc").write_bytes(b"= Bad\n\n\xff\xfe\n")
+    (pages_dir / "sub" / "bad.adoc").write_text("= sub/bad.adoc\n\nedited\n")
+    (pages_dir / "gone.adoc").unlink()
+
+    searcher, result = _run_ingest(site, store, FakeEmbedder())
+
+    texts = {chunk.source_file: chunk.text.rsplit("\n\n", 1)[1] for chunk in searcher.chunks}
+    assert texts == {
+        "modules/ROOT/pages/bad.adoc": "bad.adoc body",
+        "modules/ROOT/pages/sub/bad.adoc": "edited",
+    }
+    assert (result.removed, result.changed) == (1, 1)
+    assert result.failed_pages == ["comp: modules/ROOT/pages/bad.adoc"]
+
+    # Once readable again, the page is synchronized as usual.
+    (pages_dir / "bad.adoc").write_text("= bad.adoc\n\nfixed\n")
+    searcher, result = _run_ingest(site, store, FakeEmbedder())
+    assert result.failed_pages == []
+    assert any(chunk.text.endswith("fixed") for chunk in searcher.chunks)
+    assert len(searcher) == 2
+
+
+def test_failed_page_does_not_protect_same_path_in_another_component(tmp_path: Path):
+    for name in ("one", "two"):
+        _write_component(tmp_path, name, {"p.adoc": f"= P\n\n{name}\n", "q.adoc": "= Q\n\nq\n"})
+    _write_playbook(tmp_path, ["one", "two"])
+    store = tmp_path / "store"
+    _run_ingest(tmp_path, store, FakeEmbedder())
+    page = "modules/ROOT/pages/p.adoc"
+    (tmp_path / "one" / page).write_bytes(b"\xff")
+    (tmp_path / "two" / page).unlink()
+
+    searcher, _ = _run_ingest(tmp_path, store, FakeEmbedder())
+
+    assert {c.component for c in searcher.chunks if c.source_file == page} == {"one"}
+
+
+def test_missing_modules_directory_does_not_empty_the_store(tmp_path: Path):
+    site = _write_component(tmp_path, "comp", {"p.adoc": "= P\n\nbody\n"})
+    store = tmp_path / "store"
+    _run_ingest(site, store, FakeEmbedder())
+    shutil.rmtree(site / "modules")
+
+    with pytest.raises(IngestionError):
+        _run_ingest(site, store, FakeEmbedder())
+
+    searcher = HybridSearcher()
+    searcher.load(str(store))
+    assert len(searcher) == 1

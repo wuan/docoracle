@@ -1182,3 +1182,23 @@ def test_server_binds_to_localhost_by_default(monkeypatch):
         assert CliRunner().invoke(cli, ["serve", *args]).exit_code == 0
 
     assert hosts == ["127.0.0.1", "127.0.0.1", "0.0.0.0", "0.0.0.0"]
+
+
+def test_ingest_reports_unreadable_pages(client: TestClient, tmp_path: Path, monkeypatch):
+    component = _write_antora_component(tmp_path, {"good.adoc": "= Good\n\ntext\n"})
+    (component / "modules" / "ROOT" / "pages" / "bad.adoc").write_bytes(b"\xff")
+    config = server_main._get_config()
+    searcher = HybridSearcher()
+    monkeypatch.setattr(server_main, "StructuredLLMClient", FakeIngestLLM)
+    monkeypatch.setattr(
+        server_main,
+        "_state",
+        server_main.ServerState(searcher=searcher, backend=LiveBackend(searcher), marker_id=None),
+    )
+
+    body = client.post("/ingest", json={"antora_root": str(component)}).json()
+
+    assert len(body["failed_pages"]) == 1
+    assert body["failed_pages"][0].endswith(": modules/ROOT/pages/bad.adoc")
+    items, _ = RequestStore(config.request_log.path).list_requests(kind="ingest")
+    assert items[0]["details"]["failed_pages"] == body["failed_pages"]

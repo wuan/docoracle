@@ -307,7 +307,8 @@ Re-running `ingest` synchronizes the store incrementally: unchanged chunks are
 kept, changed chunks are replaced, new chunks are added, and removed chunks are
 deleted for components loaded in the run plus components disabled via
 `sources.disabled_sources`. Only text missing from the embedding
-cache is sent to the embedding service. `--test-mode` prints the parsed chunks
+cache is sent to the embedding service. Pages that cannot be read are listed in
+the summary and keep their stored chunks. `--test-mode` prints the parsed chunks
 without creating embeddings or writing store files, and respects disabled
 sources.
 

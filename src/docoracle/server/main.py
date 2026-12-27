@@ -387,6 +387,10 @@ class IngestResponse(BaseModel):
     chunks_removed: int = 0
     chunks_embedded: int = 0
     total_chunks: int
+    failed_pages: list[str] = Field(
+        default_factory=list,
+        description="Pages that could not be read; their stored chunks were kept",
+    )
     message: str | None = None
     usage: UsageInfo = Field(default_factory=UsageInfo)
 
@@ -708,6 +712,7 @@ async def ingest(
                 "removed": result.removed,
                 "embedded": result.embedded,
                 "total_chunks": result.total_chunks,
+                "failed_pages": result.failed_pages,
             }
         )
         _record_success(
@@ -730,6 +735,7 @@ async def ingest(
             chunks_removed=result.removed,
             chunks_embedded=result.embedded,
             total_chunks=result.total_chunks,
+            failed_pages=result.failed_pages,
             message=(
                 f"Synchronized {result.documents_loaded} documents, "
                 f"{result.total_chunks} chunks (added {result.added}, "

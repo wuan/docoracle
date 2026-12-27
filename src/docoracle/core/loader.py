@@ -126,6 +126,8 @@ class AntoraLoader:
         self.component_sources: list[dict[str, Any]] = []
         self.components_loaded: list[str] = []
         self.missing_sources: list[str] = []
+        # ``(component, source file)`` of pages that exist but could not be loaded.
+        self.failed_pages: list[tuple[str, str]] = []
 
     def load_component(self) -> list[Document]:
         """
@@ -140,6 +142,7 @@ class AntoraLoader:
         self.components_loaded = []
         self.component_sources = []
         self.missing_sources = []
+        self.failed_pages = []
 
         # Try to detect and parse playbook
         playbook_path = self._find_playbook()
@@ -333,15 +336,16 @@ class AntoraLoader:
 
             # Load component config
             self._load_antora_config()
-            if self.component_name and self.component_name not in self.components_loaded:
-                self.components_loaded.append(self.component_name)
-
             documents: list[Document] = []
             modules_dir = component_dir / "modules"
 
+            # Not counted as loaded: that would remove its stored chunks.
             if not modules_dir.exists():
                 print(f"Warning: No modules directory in {component_dir}")
                 return documents
+
+            if self.component_name and self.component_name not in self.components_loaded:
+                self.components_loaded.append(self.component_name)
 
             for module_dir in sorted(modules_dir.iterdir()):
                 if not module_dir.is_dir():
@@ -399,7 +403,7 @@ class AntoraLoader:
     def _load_document(self, file_path: Path, module: str) -> Document | None:
         """Load a single AsciiDoc file."""
         try:
-            with open(file_path) as f:
+            with open(file_path, encoding="utf-8") as f:
                 raw_content = f.read()
 
             # Extract metadata from AsciiDoc attributes
@@ -444,6 +448,8 @@ class AntoraLoader:
 
         except Exception as e:
             print(f"Warning: Could not load document {file_path}: {e}")
+            source_file = str(file_path.relative_to(self.antora_root))
+            self.failed_pages.append((self.component_name or "unknown", source_file))
             return None
 
     def _extract_metadata(self, content: str) -> dict[str, str]:
@@ -552,6 +558,10 @@ class AntoraLoader:
     def get_content_sources(self) -> list[dict[str, Any]]:
         """Get list of content sources from playbook."""
         return self.component_sources
+
+    def get_failed_pages(self) -> list[tuple[str, str]]:
+        """Get ``(component, source file)`` of pages that could not be loaded."""
+        return self.failed_pages
 
     def get_missing_sources(self) -> list[str]:
         """Get names of playbook sources that could not be located locally."""

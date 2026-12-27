@@ -7,7 +7,7 @@ persistence live here so both interfaces synchronize the store identically.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -72,6 +72,8 @@ class IngestResult:
     documents_loaded: int
     components_loaded: list[str]
     store_updated: bool
+    # ``component: source file`` of pages that could not be loaded.
+    failed_pages: list[str] = field(default_factory=list)
 
 
 def prepare_ingest_searcher(current: HybridSearcher, config: BM25Config) -> HybridSearcher:
@@ -94,14 +96,17 @@ def reconcile_chunks(
     current_chunks: list[Chunk],
     loaded_components: list[str],
     removed_components: list[str] | None = None,
+    failed_pages: list[tuple[str, str]] | None = None,
 ) -> ReconcileResult:
     """Reconcile ``current_chunks`` with ``stored_chunks`` by chunk ID.
 
     Deletions are limited to ``loaded_components`` plus any explicitly
     ``removed_components`` (for example, sources disabled in configuration);
     stored chunks from components that were neither loaded nor removed are
-    carried over unchanged.
+    carried over unchanged, as are chunks of ``failed_pages``, given as
+    ``(component, source file)``, whose current content is unknown.
     """
+    unreadable = set(failed_pages or [])
     deletion_scope = set(loaded_components) | set(removed_components or [])
     if not deletion_scope:
         raise IngestionError("Cannot synchronize store: no components were loaded")
@@ -122,7 +127,10 @@ def reconcile_chunks(
             continue
         current = current_by_id.get(stored.chunk_id)
         if current is None:
-            removed += 1
+            if (stored.component, stored.source_file) in unreadable:
+                reconciled.append(stored)
+            else:
+                removed += 1
             continue
         if current == stored:
             reconciled.append(stored)
@@ -167,6 +175,7 @@ def sync_chunks(
     chunks: list[Chunk],
     loaded_components: list[str],
     removed_components: list[str] | None = None,
+    failed_pages: list[tuple[str, str]] | None = None,
     store_dir: str | Path,
     embed_fn: EmbedCallback,
     model: str,
@@ -186,6 +195,7 @@ def sync_chunks(
         chunks,
         loaded_components,
         removed_components=removed_components,
+        failed_pages=failed_pages,
     )
     active_cache = cache if cache is not None else searcher.embedding_cache
 
@@ -256,6 +266,9 @@ def ingest(
     get_disabled: Any = getattr(loader, "get_disabled_component_names", None)
     removed_components = list(cast(list[str], get_disabled())) if callable(get_disabled) else []
 
+    get_failed: Any = getattr(loader, "get_failed_pages", None)
+    failed_pages = list(cast(list[tuple[str, str]], get_failed())) if callable(get_failed) else []
+
     if not documents and not loaded_components and not removed_components:
         raise NoDocumentsError(f"No documents found at {getattr(loader, 'antora_root', store_dir)}")
     if not loaded_components and not removed_components:
@@ -273,6 +286,7 @@ def ingest(
         chunks=all_chunks,
         loaded_components=loaded_components,
         removed_components=removed_components,
+        failed_pages=failed_pages,
         store_dir=store_dir,
         embed_fn=embed_fn,
         model=model,
@@ -288,4 +302,5 @@ def ingest(
         documents_loaded=len(documents),
         components_loaded=loaded_components,
         store_updated=sync_result.store_updated,
+        failed_pages=[f"{component}: {source_file}" for component, source_file in failed_pages],
     )

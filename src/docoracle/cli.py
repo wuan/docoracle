@@ -193,6 +193,12 @@ def _echo_ingest_summary(result: IngestResult, store_path: str) -> None:
     click.echo(f"  Index saved to: {store_path}")
     if result.components_loaded:
         click.echo(f"  Components loaded: {', '.join(result.components_loaded)}")
+    if result.failed_pages:
+        click.echo(
+            f"  Warning: {len(result.failed_pages)} pages could not be read (kept as stored):"
+        )
+        for page in result.failed_pages:
+            click.echo(f"    {page}")
 
 
 def _warn_missing_components(loader: AntoraLoader) -> None:
@@ -316,6 +322,7 @@ def ingest(
                 "removed": result.removed,
                 "embedded": result.embedded,
                 "total_chunks": result.total_chunks,
+                "failed_pages": result.failed_pages,
             }
         )
         RequestStore(pydantic_config.request_log.path).record(
