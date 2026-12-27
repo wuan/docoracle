@@ -178,7 +178,13 @@ class GenerationConfig(BaseModel):
     )
     temperature: float = Field(0.3, ge=0.0, le=2.0, description="Sampling temperature")
     max_context_length: int = Field(
-        4000, ge=1, le=32768, description="Maximum context tokens for LLM"
+        16000,
+        ge=1,
+        le=1_000_000,
+        description=(
+            "Maximum tokens of retrieved context sent to the LLM (engine backend). "
+            "Must fit the model's context window."
+        ),
     )
 
 

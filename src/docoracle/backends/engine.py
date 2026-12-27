@@ -13,10 +13,10 @@ from typing import Any
 
 from ..api.structured_llm_client import StructuredLLMClient
 from ..core.bm25_index import prepare_query_for_embedding
+from ..core.chunker import count_tokens, truncate_tokens
 from ..core.config import Config, get_config
 from ..core.hybrid_searcher import VALID_MODES, HybridSearcher
 from ..core.llm_outputs import AnswerResponse
-from ..core.models import Chunk
 from ..core.search_index import ScoredChunk
 from ..core.usage import UsageCollector
 from .protocol import build_answer_result, build_filters
@@ -130,7 +130,7 @@ class QAEngine:
         mode, results = self._retrieve(
             question, module, component, version, k, retrieval, active_collector
         )
-        context = self._build_context([r.chunk for r in results])
+        context, results = self._build_context(results)
         response = self._generate_answer(question, context, active_collector)
         return build_answer_result(
             question=question,
@@ -157,7 +157,7 @@ class QAEngine:
         mode, results = await asyncio.to_thread(
             self._retrieve, question, module, component, version, k, retrieval, active_collector
         )
-        context = self._build_context([r.chunk for r in results])
+        context, results = self._build_context(results)
         response = await self._generate_answer_async(question, context, active_collector)
         return build_answer_result(
             question=question,
@@ -226,24 +226,37 @@ class QAEngine:
     # Generation
     # ------------------------------------------------------------------
 
-    def _build_context(self, chunks: list[Chunk]) -> str:
-        """Build the LLM context string from retrieved chunks.
+    def _build_context(self, results: list[ScoredChunk]) -> tuple[str, list[ScoredChunk]]:
+        """Build the LLM context and return it with the results it contains.
+
+        Results are added in rank order while they fit into
+        ``max_context_length`` tokens; the rest are left out whole so they are
+        not reported as sources. Only a best result that exceeds the budget on
+        its own is shortened.
 
         Provenance fields (RRF score, per-retriever ranks) are deliberately
         excluded from the prompt sent to the LLM — only chunk text and
         ``[Source N]`` markers appear.
         """
-        context_parts: list[str] = []
-        for i, chunk in enumerate(chunks, 1):
-            source_ref = f"[Source {i}: {chunk.citation_label}]"
-            if chunk.section_title:
-                context_parts.append(f"\n=== {chunk.section_title} ({chunk.module}) ===")
-            context_parts.append(chunk.text)
-            context_parts.append(source_ref)
-        context = "\n\n".join(context_parts)
-        if len(context) > self.max_context_length:
-            context = context[: self.max_context_length] + "...\n[Context truncated]"
-        return context
+        blocks: list[str] = []
+        remaining = self.max_context_length
+        for i, result in enumerate(results, 1):
+            chunk = result.chunk
+            heading = f"\n=== {chunk.section_title} ({chunk.module}) ===\n\n"
+            prefix = heading if chunk.section_title else ""
+            suffix = f"\n\n[Source {i}: {chunk.citation_label}]"
+            block = f"{prefix}{chunk.text}{suffix}"
+            # Include the separator between blocks.
+            tokens = count_tokens(f"{block}\n\n")
+            if tokens > remaining:
+                if not blocks:
+                    budget = max(1, remaining - count_tokens(f"{prefix}{suffix}\n\n"))
+                    text = truncate_tokens(chunk.text, budget)
+                    blocks.append(f"{prefix}{text}{suffix}")
+                break
+            blocks.append(block)
+            remaining -= tokens
+        return "\n\n".join(blocks), results[: len(blocks)]
 
     def _generate_answer(
         self,

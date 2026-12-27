@@ -596,7 +596,7 @@ retrieval:
 generation:
   model: mistral-small-latest  # Chat model for answers
   temperature: 0.3        # Sampling temperature
-  max_context_length: 4000 # Max context tokens
+  max_context_length: 16000 # Max tokens of retrieved context (engine backend); raise it with top_k
 
 llm:
   api_url: https://api.mistral.ai/v1  # Base URL for LLM API

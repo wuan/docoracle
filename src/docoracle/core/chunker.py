@@ -25,6 +25,7 @@ from .models import Chunk, Document
 
 # tiktoken encoders are not cheap to construct; share one per encoding name.
 _ENCODER_CACHE: dict[str, Any] = {}
+DEFAULT_ENCODING = "cl100k_base"
 
 # Only real HTML tags are markup; ``<password>``, ``List<String>``, and
 # comparisons like ``x < 5`` are text.
@@ -87,6 +88,18 @@ def _get_encoder(name: str) -> Any:
     return enc
 
 
+def truncate_tokens(text: str, max_tokens: int) -> str:
+    """Return ``text`` cut to at most ``max_tokens`` BPE tokens."""
+    encoder = _get_encoder(DEFAULT_ENCODING)
+    ids = encoder.encode(text, disallowed_special=())
+    return text if len(ids) <= max_tokens else encoder.decode(ids[:max_tokens])
+
+
+def count_tokens(text: str) -> int:
+    """Return the number of BPE tokens in ``text``."""
+    return len(_get_encoder(DEFAULT_ENCODING).encode(text, disallowed_special=()))
+
+
 def _strip_heading_attributes(text: str) -> str:
     """Strip a trailing ``{...}`` attribute suffix from a Markdown heading."""
     title = text.strip()
@@ -103,7 +116,7 @@ class Chunker:
 
     chunk_size: int = 512
     overlap: int = 50
-    encoding_name: str = "cl100k_base"
+    encoding_name: str = DEFAULT_ENCODING
     _encoder: Any = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

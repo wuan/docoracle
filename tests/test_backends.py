@@ -20,10 +20,12 @@ from docoracle.backends.protocol import (
     dedupe_scored_chunks,
 )
 from docoracle.core.bm25_index import BM25Index
+from docoracle.core.chunker import count_tokens
 from docoracle.core.config import Config
 from docoracle.core.hybrid_searcher import HybridSearcher
 from docoracle.core.llm_outputs import AnswerResponse
 from docoracle.core.models import Chunk
+from docoracle.core.search_index import ScoredChunk
 from docoracle.core.semantic_index import SemanticIndex
 
 
@@ -41,6 +43,9 @@ class _LLM:
 
     def ask(self, question: str, context: str = "", **kwargs: Any) -> AnswerResponse:
         return AnswerResponse(answer="engine answer")
+
+    async def ask_async(self, question: str, context: str = "", **kwargs: Any) -> AnswerResponse:
+        return self.ask(question, context, **kwargs)
 
 
 def _searcher() -> HybridSearcher:
@@ -140,10 +145,63 @@ def test_engine_context_marker_uses_citation_label() -> None:
     )
     engine = QAEngine(_searcher(), _LLM(), config=Config())
 
-    context = engine._build_context([chunk])
+    context, _ = engine._build_context([ScoredChunk(chunk=chunk, score=1.0)])
 
     assert "[Source 1: IT > Medien #fotografie]" in context
     assert "Medien:pages:index" not in context
+
+
+def _context_engine(max_tokens: int) -> QAEngine:
+    config = Config()
+    config.generation.max_context_length = max_tokens
+    return QAEngine(_searcher(), _LLM(), config=config)
+
+
+def _long_results(count: int, words: int = 400) -> list[ScoredChunk]:
+    results = [_scored(f"r{i}", i + 1) for i in range(count)]
+    for i, result in enumerate(results):
+        result.chunk.text = f"start{i} " + "word " * words + f"end{i}"
+    return results
+
+
+def test_default_context_holds_more_than_4000_tokens() -> None:
+    results = _long_results(12)
+    engine = QAEngine(_searcher(), _LLM(), config=Config())
+
+    context, included = engine._build_context(results)
+
+    assert count_tokens(context) > 4000
+    assert included == results
+    assert "end11" in context
+    assert "[Source 12: " in context
+
+
+def test_context_drops_whole_chunks_over_the_token_budget() -> None:
+    context, included = _context_engine(1000)._build_context(_long_results(5))
+
+    assert [r.chunk.chunk_id for r in included] == ["r0", "r1"]
+    assert count_tokens(context) <= 1000
+    assert "end1" in context
+    assert context.count("[Source ") == 2
+    assert "start2" not in context
+
+
+def test_context_shortens_a_single_oversized_chunk_but_keeps_its_label() -> None:
+    context, included = _context_engine(100)._build_context(_long_results(2))
+
+    assert len(included) == 1
+    assert "start0" in context
+    assert context.endswith("[Source 1: c > m]")
+    assert count_tokens(context) <= 100
+
+
+def test_engine_reports_only_sources_sent_to_the_model() -> None:
+    engine = _context_engine(1000)
+    with patch.object(engine.searcher, "search", return_value=_long_results(5)):
+        result = engine.ask_detailed("q", retrieval="bm25")
+        async_result = asyncio.run(engine.ask_detailed_async("q", retrieval="bm25"))
+    assert result["retrieved_count"] == async_result["retrieved_count"] == 2
+    assert len(result["sources"]) == 2
 
 
 def test_build_answer_result_has_full_field_set() -> None:
