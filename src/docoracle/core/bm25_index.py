@@ -351,6 +351,17 @@ class BM25Index:
         if stemming and stemming.lower() != "none":
             self._stemmer = Stemmer.Stemmer(stemming.lower())  # type: ignore[attr-defined]
 
+    @property
+    def params(self) -> dict[str, Any]:
+        """The constructor settings, as persisted with the index."""
+        return {
+            "k1": self.k1,
+            "b": self.b,
+            "stemming": self.stemming,
+            "stopwords": self.stopwords,
+            "min_token_length": self.min_token_length,
+        }
+
     # ------------------------------------------------------------------
     # Tokenization
     # ------------------------------------------------------------------
@@ -478,13 +489,7 @@ class BM25Index:
             "bm25": self._bm25,
             "chunk_ids": self._chunk_ids,
             "tokenized_corpus": self._tokenized_corpus,
-            "params": {
-                "k1": self.k1,
-                "b": self.b,
-                "stemming": self.stemming,
-                "stopwords": self.stopwords,
-                "min_token_length": self.min_token_length,
-            },
+            "params": self.params,
         }
 
         def _write(tmp: Path) -> None:

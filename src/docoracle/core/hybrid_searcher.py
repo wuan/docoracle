@@ -92,8 +92,9 @@ class HybridSearcher:
         prefetch_k: int | None = None,
         bm25_min_score_ratio: float = 0.5,
     ) -> None:
-        self.semantic = semantic or SemanticIndex()
-        self.bm25 = bm25 or BM25Index()
+        # Compare with None: an empty index is falsy but carries its settings.
+        self.semantic = semantic if semantic is not None else SemanticIndex()
+        self.bm25 = bm25 if bm25 is not None else BM25Index()
         self.rrf_k = rrf_k
         self.prefetch_k = prefetch_k  # if None, callers compute it as 4 * top_k
         self.bm25_min_score_ratio = bm25_min_score_ratio
@@ -143,13 +144,23 @@ class HybridSearcher:
         chunks: list[Chunk],
         embeddings: list[list[float]],
     ) -> None:
-        """Replace canonical chunks and rebuild both indices from scratch."""
+        """Replace canonical chunks and build new indices from scratch.
+
+        The previous index objects are not modified, so another searcher that
+        shares them can keep serving.
+        """
         if len(chunks) != len(embeddings):
             raise ValueError("embeddings length must match chunks length")
+        self.set_chunks(chunks)
+        self.bm25 = BM25Index(**self.bm25.params)
+        self.bm25.rebuild(self.chunks)
+        self.semantic = SemanticIndex()
+        self.semantic.rebuild(self.chunks, embeddings)
+
+    def set_chunks(self, chunks: list[Chunk]) -> None:
+        """Set the canonical chunks without touching the indices."""
         self.chunks = list(chunks)
         self._chunk_dict = {chunk.chunk_id: chunk for chunk in self.chunks}
-        self.bm25.rebuild(self.chunks)
-        self.semantic.rebuild(self.chunks, embeddings)
 
     # ------------------------------------------------------------------
     # Search

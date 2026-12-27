@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from docoracle.core.config import BM25Config
 from docoracle.core.embedding_cache import (
     CACHE_FILENAME,
     EmbeddingCache,
@@ -21,6 +22,7 @@ from docoracle.core.ingestion import (
     IngestResult,
     chunk_documents,
     ingest,
+    prepare_ingest_searcher,
     reconcile_chunks,
     sync_chunks,
 )
@@ -690,3 +692,31 @@ def test_failed_ingest_keeps_finished_embeddings(tmp_path: Path):
     _, result = _run_ingest(site, store, embedder)
     assert result.total_chunks == 70
     assert len(embedder.embedded_texts) == 70 - 64
+
+
+def test_changed_bm25_settings_rebuild_the_index_without_embedding(tmp_path: Path):
+    site = _write_component(tmp_path, "comp", {"p.adoc": "= Page\n\nbody\n"})
+    store = tmp_path / "store"
+    embedder = FakeEmbedder()
+    current, _ = _run_ingest(site, store, embedder)
+    embedder.reset()
+
+    def run(config: BM25Config) -> IngestResult:
+        return ingest(
+            loader=AntoraLoader(str(site)),
+            store_dir=store,
+            searcher=prepare_ingest_searcher(current, config),
+            embed_fn=embedder.embed_batch,
+            model="fake-model",
+            chunk_size=500,
+            overlap=10,
+        )
+
+    assert not run(BM25Config()).store_updated  # type: ignore[call-arg]
+    assert run(BM25Config(k1=2.0, stemming="none")).store_updated  # type: ignore[call-arg]
+    assert embedder.call_count == 0
+    assert current.bm25.k1 == 1.5
+
+    stored = HybridSearcher()
+    stored.load(str(store))
+    assert (stored.bm25.k1, stored.bm25.stemming, len(stored.bm25)) == (2.0, "none", 1)

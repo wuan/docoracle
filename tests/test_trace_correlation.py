@@ -718,6 +718,7 @@ def test_cli_ingest_records_request_span_trace_id(
         )
 
     monkeypatch.setattr(cli_module, "ingest_store", fake_ingest_store)
+    monkeypatch.setattr(cli_module, "prepare_ingest_searcher", lambda searcher, _config: searcher)
     result = _invoke_cli(
         monkeypatch,
         tmp_path,

@@ -16,7 +16,12 @@ from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.bm25_index import BM25Index
 from docoracle.core.config import Config, get_config
 from docoracle.core.hybrid_searcher import HybridSearcher
-from docoracle.core.ingestion import IngestResult, NoDocumentsError, chunk_documents
+from docoracle.core.ingestion import (
+    IngestResult,
+    NoDocumentsError,
+    chunk_documents,
+    prepare_ingest_searcher,
+)
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
 from docoracle.core.models import Chunk, Document
@@ -249,6 +254,8 @@ def ingest(
 
     if searcher.load(store_path):
         click.echo(f"Loaded existing store at {store_path} ({len(searcher)} chunks)")
+        # Loading restores the stored BM25 settings; apply the configured ones.
+        searcher = prepare_ingest_searcher(searcher, pydantic_config.retrieval.bm25)
 
     with request_trace("ingest", "cli") as trace:
         llm_client = StructuredLLMClient(config_path)

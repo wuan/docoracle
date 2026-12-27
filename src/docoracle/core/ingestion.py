@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from .bm25_index import BM25Index
 from .chunker import ensure_unique_chunk_ids
+from .config import BM25Config
 from .embedding_cache import EmbeddingCache, embed_with_cache
 from .hybrid_searcher import HybridSearcher
 from .loader import AntoraLoader
@@ -70,6 +72,21 @@ class IngestResult:
     documents_loaded: int
     components_loaded: list[str]
     store_updated: bool
+
+
+def prepare_ingest_searcher(current: HybridSearcher, config: BM25Config) -> HybridSearcher:
+    """Return a searcher to ingest into, leaving ``current`` usable for searches.
+
+    When the configured BM25 settings differ from the stored index, the copy
+    starts with an empty lexical index, which synchronization then rebuilds.
+    """
+    bm25 = BM25Index(**config.model_dump())
+    if bm25.params == current.bm25.params:
+        bm25 = current.bm25
+    working = HybridSearcher(semantic=current.semantic, bm25=bm25)
+    working.set_chunks(current.chunks)
+    working.embedding_cache = current.embedding_cache
+    return working
 
 
 def reconcile_chunks(
@@ -194,7 +211,8 @@ def sync_chunks(
         raise
 
     cache_updated = embedding_result.embedded_texts > 0
-    store_updated = reconciled.has_changes or embedding_result.embedded_texts > 0
+    lexical_outdated = len(searcher.bm25) != len(searcher.chunks)
+    store_updated = reconciled.has_changes or cache_updated or lexical_outdated
 
     if cache_updated:
         active_cache.save(store_dir)
