@@ -318,3 +318,36 @@ def test_same_filename_and_title_in_different_folders(temp_antora_project):
         "module-a:pages:reference/index": "text in 'reference'",
     }
     assert len({chunk.get_link() for chunk in chunks}) == 4
+
+
+# =============================================================================
+# PLAYBOOK START PATH
+# =============================================================================
+
+
+def test_playbook_start_path_is_loaded(tmp_path):
+    (tmp_path / "antora-playbook.yml").write_text(
+        "content:\n  sources:\n"
+        "    - url: https://git.example.com/doc/app\n      start_path: docs/user\n"
+        "    - url: https://git.example.com/doc/app\n      start_path: /docs/admin/\n"
+    )
+    _write_component(tmp_path / "app" / "docs", "user", "User")
+    _write_component(tmp_path / "app" / "docs", "admin", "Admin")
+
+    loader = AntoraLoader(str(tmp_path))
+    documents = loader.load_component()
+
+    assert [doc.component for doc in documents] == ["user", "admin"]
+    assert documents[0].file_path == "modules/ROOT/pages/index.adoc"
+    assert loader.get_missing_sources() == []
+
+
+def test_disabled_source_name_is_resolved_from_start_path(tmp_path):
+    url = "https://git.example.com/doc/app"
+    (tmp_path / "antora-playbook.yml").write_text(
+        f"content:\n  sources:\n    - url: {url}\n      start_path: docs/user\n"
+    )
+    _write_component(tmp_path / "app" / "docs", "user", "User")
+    loader = AntoraLoader(str(tmp_path), disabled_sources=[url])
+    assert loader.load_component() == []
+    assert loader.get_disabled_component_names() == ["user"]

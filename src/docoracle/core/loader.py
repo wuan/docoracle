@@ -188,7 +188,7 @@ class AntoraLoader:
             source_dict: dict[str, Any] = {
                 "url": source.get("url", ""),
                 "branches": source.get("branches", ["HEAD"]),
-                "start_path": source.get("start_path", "."),
+                "start_path": str(source.get("start_path") or ".").strip("/") or ".",
                 "tags": source.get("tags", []),
             }
 
@@ -253,7 +253,7 @@ class AntoraLoader:
             if source.get("disabled"):
                 continue
             component_name = source["name"]
-            possible_paths = self._possible_component_paths(component_name)
+            possible_paths = self._possible_component_paths(component_name, source["start_path"])
             component_dir = self._locate_component_dir(component_name, possible_paths)
 
             if component_dir:
@@ -267,9 +267,9 @@ class AntoraLoader:
 
         return all_documents
 
-    def _possible_component_paths(self, component_name: str) -> list[Path]:
-        """Return the candidate locations for a component directory."""
-        return [
+    def _possible_component_paths(self, component_name: str, start_path: str = ".") -> list[Path]:
+        """Return the candidate locations for a component's ``start_path`` directory."""
+        checkouts = [
             self.antora_root / component_name,
             self.antora_root / "components" / component_name,
             self.antora_root.parent / component_name,
@@ -277,6 +277,7 @@ class AntoraLoader:
             self.antora_root.parent.parent / component_name,
             self.antora_root.parent.parent / "components" / component_name,
         ]
+        return [checkout / start_path for checkout in checkouts]
 
     def _locate_component_dir(
         self,
@@ -562,18 +563,18 @@ class AntoraLoader:
         for source in self.component_sources:
             if not source.get("disabled"):
                 continue
-            name = self._resolve_source_component_name(source["name"])
+            name = self._resolve_source_component_name(source["name"], source["start_path"])
             if name not in names:
                 names.append(name)
         return names
 
-    def _resolve_source_component_name(self, source_name: str) -> str:
+    def _resolve_source_component_name(self, source_name: str, start_path: str) -> str:
         """Resolve a disabled source to its component name.
 
         Prefers the local checkout's ``antora.yml`` name/title and falls back
         to the URL-derived source name when no local checkout is present.
         """
-        candidates = self._possible_component_paths(source_name)
+        candidates = self._possible_component_paths(source_name, start_path)
         if self._root_matches_component(source_name):
             candidates.append(self.antora_root)
         for path in candidates:
