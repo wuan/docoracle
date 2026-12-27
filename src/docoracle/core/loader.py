@@ -51,17 +51,39 @@ def normalize_repository_url(url: str) -> str:
 
 
 def _split_section_anchor(text: str) -> tuple[str, str | None]:
-    """Split a trailing AsciiDoc ``[anchor]`` off a heading title."""
+    """Split a trailing AsciiDoc ``[[anchor]]`` or ``[anchor]`` off a heading title."""
     stripped = text.rstrip(" \t")
+    if match := re.search(r"\[\[([^\[\],]+)(?:,[^\[\]]*)?\]\]$", stripped):
+        return stripped[: match.start()].rstrip(" \t"), match.group(1)
     if not stripped.endswith("]"):
         return stripped, None
     open_index = stripped.rfind("[")
-    if open_index == -1:
+    # Without a preceding space the bracket belongs to a macro (``link:url[text]``).
+    if open_index < 1 or stripped[open_index - 1] not in " \t":
         return stripped, None
     anchor = stripped[open_index + 1 : -1]
     if not anchor or "]" in anchor or "\n" in anchor:
         return stripped, None
     return stripped[:open_index].rstrip(" \t"), anchor
+
+
+def _verbatim_block_end(lines: list[str], start: int) -> int | None:
+    """Return the closing line index if ``lines[start]`` opens a verbatim block.
+
+    Heading-like lines inside these blocks are code, table, or comment text. An
+    unclosed block returns ``None`` so it cannot hide the headings after it.
+    """
+    opening = lines[start].rstrip()
+    if opening.startswith("```"):
+        closing = "```"
+    elif opening == "|===" or re.fullmatch(r"-{4,}|\.{4,}|\+{4,}|/{4,}", opening):
+        closing = opening
+    else:
+        return None
+    for index in range(start + 1, len(lines)):
+        if lines[index].rstrip() == closing:
+            return index
+    return None
 
 
 def _normalize_version(version: Any) -> str | None:
@@ -447,11 +469,24 @@ class AntoraLoader:
         return None
 
     def _extract_sections(self, content: str) -> list[dict[str, Any]]:
-        """Extract sections with their IDs and titles."""
+        """Extract sections with their IDs, titles, and own Markdown content.
+
+        Each section's ``content`` excludes its heading and its subsections.
+        """
         sections: list[dict[str, Any]] = []
         stack: list[dict[str, Any]] = []
+        used_ids: set[str] = set()
+        lines = content.splitlines()
+        headings: list[tuple[int, dict[str, Any]]] = []
+        block_end = -1
 
-        for raw_line in content.splitlines():
+        for index, raw_line in enumerate(lines):
+            if index <= block_end:
+                continue
+            end = _verbatim_block_end(lines, index)
+            if end is not None:
+                block_end = end
+                continue
             line = raw_line.rstrip()
             level = len(line) - len(line.lstrip("="))
             if not 1 <= level <= 6:
@@ -475,6 +510,14 @@ class AntoraLoader:
                 section_id = re.sub(r"[^\w\-]", "-", title.lower())
                 section_id = re.sub(r"-+", "-", section_id).strip("-")
 
+            # Number repeated IDs like Asciidoctor: ``install``, ``install-2``.
+            base_id = section_id
+            suffix = 2
+            while section_id in used_ids:
+                section_id = f"{base_id}-{suffix}"
+                suffix += 1
+            used_ids.add(section_id)
+
             section: dict[str, Any] = {
                 "title": title,
                 "id": section_id,
@@ -491,6 +534,11 @@ class AntoraLoader:
                 sections.append(section)
 
             stack.append(section)
+            headings.append((index, section))
+
+        ends = [index for index, _ in headings[1:]] + [len(lines)]
+        for (index, section), end in zip(headings, ends, strict=True):
+            section["content"] = convert_asciidoc_to_markdown("\n".join(lines[index + 1 : end]))
 
         return sections
 

@@ -212,3 +212,83 @@ def test_playbook_tracks_only_successfully_loaded_components(tmp_path):
     loader.load_component()
     assert loader.get_loaded_components() == ["comp-a", "comp-b"]
     assert loader.get_missing_sources() == ["missing-comp"]
+
+
+# =============================================================================
+# SECTION CONTENT
+# =============================================================================
+
+
+def _load_sections(project: str, body: str) -> dict[str, str]:
+    """Load one page and return its chunk text (without breadcrumb) by section ID."""
+    page = Path(project) / "modules" / "module-a" / "pages" / "page1.adoc"
+    page.write_text(f"= Page\n\n{body}\n")
+    documents = AntoraLoader(project).load_component()
+    assert len(documents) == 1
+    return {
+        str(chunk.section_id): chunk.text.split("\n\n", 1)[1] for chunk in documents[0].to_chunks()
+    }
+
+
+def test_repeated_heading_under_different_parents_keeps_own_text(temp_antora_project):
+    sections = _load_sections(
+        temp_antora_project,
+        "== Linux\n\n=== Install\n\nuse apt\n\n== Mac\n\n=== Install\n\nuse brew",
+    )
+    assert sections == {"install": "use apt", "install-2": "use brew"}
+
+
+def test_repeated_sibling_heading_does_not_abort(temp_antora_project):
+    sections = _load_sections(temp_antora_project, "== Example\n\none\n\n== Example\n\ntwo")
+    assert sections == {"example": "one", "example-2": "two"}
+
+
+def test_generated_id_suffix_skips_taken_ids(temp_antora_project):
+    sections = _load_sections(temp_antora_project, "== A\n\n1\n\n== A 2\n\n2\n\n== A\n\n3")
+    assert sections == {"a": "1", "a-2": "2", "a-3": "3"}
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("----", "----"), ("....", "...."), ("-----", "-----"), ("```bash", "```")],
+)
+@pytest.mark.parametrize("marker", ["#", "=", "=="])
+def test_heading_like_line_in_code_block_does_not_split(
+    temp_antora_project, opening, closing, marker
+):
+    sections = _load_sections(
+        temp_antora_project,
+        f"== Setup\n\nintro\n\n{opening}\n{marker} install it\napt install demo\n{closing}\n\ntail"
+        "\n\n== Next\n\nafter",
+    )
+    assert list(sections) == ["setup", "next"]
+    for text in ("intro", "install it", "apt install demo", "tail"):
+        assert text in sections["setup"]
+    assert sections["next"] == "after"
+
+
+def test_unclosed_block_does_not_swallow_later_sections(temp_antora_project):
+    sections = _load_sections(temp_antora_project, "== One\n\n----\ncode\n\n== Two\n\nlater")
+    assert sections["two"] == "later"
+
+
+@pytest.mark.parametrize(
+    ("heading", "section_id", "title"),
+    [
+        ("Title [[custom]]", "custom", "Title"),
+        ("Title [[custom,Label]]", "custom", "Title"),
+        ("Title [custom]", "custom", "Title"),
+        ("C# and F# notes", "c-and-f-notes", "C# and F# notes"),
+        (
+            "See link:https://docs.example.com[Docs]",
+            "see-link-https-docs-example-com-docs",
+            "See link:https://docs.example.com[Docs]",
+        ),
+    ],
+)
+def test_heading_markup_does_not_drop_section_text(temp_antora_project, heading, section_id, title):
+    page = Path(temp_antora_project) / "modules" / "module-a" / "pages" / "page1.adoc"
+    page.write_text(f"= Page\n\n== {heading}\n\nbody text\n")
+    chunks = AntoraLoader(temp_antora_project).load_component()[0].to_chunks()
+    assert [(c.section_id, c.section_title) for c in chunks] == [(section_id, title)]
+    assert chunks[0].text.endswith("\n\nbody text")

@@ -199,7 +199,8 @@ class Chunker:
         """Extract sections with each section's own content (no subsection text).
 
         Uses ``document.sections`` for hierarchy when available, otherwise falls
-        back to treating the whole document as one section.
+        back to treating the whole document as one section. The loader records
+        each section's ``content``; sections without it are looked up by title.
         """
         if not document.sections:
             cleaned = self._clean_markdown(markdown_content)
@@ -220,11 +221,13 @@ class Chunker:
 
         sections_with_content: list[dict[str, Any]] = []
         for section_info in sections_with_hierarchy:
-            content = self._extract_section_content(
-                markdown_content,
-                section_info["title"],
-                section_info["level"],
-            )
+            content = section_info["content"]
+            if content is None:
+                content = self._extract_section_content(
+                    markdown_content,
+                    section_info["title"],
+                    section_info["level"],
+                )
             cleaned = self._clean_markdown(content)
 
             sections_with_content.append(
@@ -292,6 +295,7 @@ class Chunker:
                     "id": section_id,
                     "title": title,
                     "level": level,
+                    "content": section.get("content"),
                     "path": parent_path + [section_id],
                     "path_titles": parent_titles + [title],
                 }
