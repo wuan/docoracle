@@ -105,11 +105,6 @@ def cli(ctx: click.Context, config: str, debug: bool) -> None:
     configure_log_trace_context()
 
     if debug:
-        import http.client
-
-        # Enable HTTP connection debugging
-        http.client.HTTPConnection.debuglevel = 1
-
         # Enable detailed logging for common libraries
         logging.getLogger("requests").setLevel(logging.DEBUG)
         logging.getLogger("urllib3").setLevel(logging.DEBUG)

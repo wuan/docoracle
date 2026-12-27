@@ -28,7 +28,6 @@ def main():
 
     # If debug mode, also enable Python logging
     if args.debug:
-        import http.client
         import logging
 
         logging.basicConfig(
@@ -37,7 +36,6 @@ def main():
         from docoracle.core.tracing import configure_log_trace_context
 
         configure_log_trace_context()
-        http.client.HTTPConnection.debuglevel = 1
         logging.getLogger("requests").setLevel(logging.DEBUG)
         logging.getLogger("urllib3").setLevel(logging.DEBUG)
 
