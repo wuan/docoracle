@@ -11,7 +11,6 @@ from typing import Any, Literal, cast
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -432,16 +431,6 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={"detail": f"{type(exc).__name__}: {exc}"},
     )
-
-
-# CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 def _invalid_retrieval_detail(value: str) -> str:

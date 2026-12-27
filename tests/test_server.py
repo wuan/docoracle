@@ -629,6 +629,41 @@ def test_search_sets_backend_mode_and_module_filter(client: TestClient, fake_par
 
 
 # -----------------------------------------------------------------------------
+# Cross-origin access
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/ask", "/search", "/ingest"])
+def test_cross_origin_preflight_is_not_allowed(client: TestClient, path: str):
+    response = client.options(
+        path,
+        headers={
+            "Origin": "https://other.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert response.status_code == 405
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_cross_origin_response_is_not_readable(client: TestClient):
+    response = client.get("/history", headers={"Origin": "https://other.example"})
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_post_without_json_content_type_is_rejected(client: TestClient, fake_parts):
+    """Browsers send text/plain cross-origin without a preflight."""
+    response = client.post(
+        "/search",
+        content='{"text": "q"}',
+        headers={"Origin": "https://other.example", "Content-Type": "text/plain"},
+    )
+    assert response.status_code == 422
+    assert fake_parts.backend.related_calls == []
+
+
+# -----------------------------------------------------------------------------
 # HTTP request recording
 # -----------------------------------------------------------------------------
 
