@@ -122,7 +122,8 @@ This will:
 ```bash
 # Using CLI
 docoracle serve
-docoracle serve --host 0.0.0.0 --port 8080
+docoracle serve --port 8080
+docoracle serve --host 0.0.0.0  # reachable from other machines, see below
 docoracle serve --reload  # restart on code changes (development)
 
 # Or directly
@@ -157,10 +158,12 @@ docoracle-server
 python -m docoracle.server
 
 # Or with custom host/port
-uvicorn docoracle.server.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn docoracle.server.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The server will start at `http://localhost:8000`
+The server will start at `http://localhost:8000` and only accept connections from
+this machine. The API has no authentication, so pass `--host 0.0.0.0` only on a
+trusted network.
 
 ### API Endpoints
 

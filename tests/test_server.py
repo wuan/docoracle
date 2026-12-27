@@ -1163,3 +1163,22 @@ def test_reload_is_opt_in(monkeypatch, args, expected):
     assert CliRunner().invoke(cli, ["serve", *args]).exit_code == 0
 
     assert calls == [expected, expected]
+
+
+def test_server_binds_to_localhost_by_default(monkeypatch):
+    import uvicorn
+    from click.testing import CliRunner
+
+    from docoracle.cli import cli
+    from docoracle.server import __main__ as server_entry
+
+    hosts: list[str] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *_, **kwargs: hosts.append(kwargs["host"]))
+    monkeypatch.setenv("DOCORACLE_CONFIG_PATH", "unused.yaml")
+
+    for args in ([], ["--host", "0.0.0.0"]):
+        monkeypatch.setattr("sys.argv", ["docoracle-server", *args])
+        server_entry.main()
+        assert CliRunner().invoke(cli, ["serve", *args]).exit_code == 0
+
+    assert hosts == ["127.0.0.1", "127.0.0.1", "0.0.0.0", "0.0.0.0"]
