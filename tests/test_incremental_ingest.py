@@ -669,3 +669,24 @@ def test_sync_requires_loaded_components_before_touching_store(tmp_path: Path):
         )
     assert embedder.call_count == 0
     assert not store.exists()
+
+
+def test_failed_ingest_keeps_finished_embeddings(tmp_path: Path):
+    pages = {f"p{i}.adoc": f"= Page {i}\n\nbody {i}\n" for i in range(70)}
+    site = _write_component(tmp_path, "comp", pages)
+    store = tmp_path / "store"
+
+    class FailingEmbedder(FakeEmbedder):
+        def embed_batch(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
+            if self.call_count == 2:
+                raise RuntimeError("rate limited")
+            return super().embed_batch(texts, batch_size)
+
+    with pytest.raises(RuntimeError, match="rate limited"):
+        _run_ingest(site, store, FailingEmbedder())
+    assert not (store / "chunks.pkl").exists()
+
+    embedder = FakeEmbedder()
+    _, result = _run_ingest(site, store, embedder)
+    assert result.total_chunks == 70
+    assert len(embedder.embedded_texts) == 70 - 64

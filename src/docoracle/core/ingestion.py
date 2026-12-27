@@ -161,7 +161,8 @@ def sync_chunks(
     Reconciles by deterministic chunk ID, resolves vectors from the embedding
     cache plus misses, rebuilds indices from the reconciled set, and persists
     the cache and store independently. A no-change fully cached run writes
-    neither cache nor store files.
+    neither cache nor store files. If embedding fails partway, vectors received
+    so far are saved to the cache so the next run does not pay for them again.
     """
     reconciled = reconcile_chunks(
         searcher.chunks,
@@ -171,13 +172,26 @@ def sync_chunks(
     )
     active_cache = cache if cache is not None else searcher.embedding_cache
 
-    embedding_result = embed_with_cache(
-        [chunk.text for chunk in reconciled.chunks],
-        cache=active_cache,
-        embed_fn=embed_fn,
-        model=model,
-        force=force,
-    )
+    cached_batches = 0
+
+    def _counting_embed(texts: list[str]) -> list[list[float]]:
+        nonlocal cached_batches
+        vectors = embed_fn(texts)
+        cached_batches += 1
+        return vectors
+
+    try:
+        embedding_result = embed_with_cache(
+            [chunk.text for chunk in reconciled.chunks],
+            cache=active_cache,
+            embed_fn=_counting_embed,
+            model=model,
+            force=force,
+        )
+    except BaseException:
+        if cached_batches:
+            active_cache.save(store_dir)
+        raise
 
     cache_updated = embedding_result.embedded_texts > 0
     store_updated = reconciled.has_changes or embedding_result.embedded_texts > 0

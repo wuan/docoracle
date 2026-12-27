@@ -338,6 +338,9 @@ class HybridSearcher:
         caller can re-ingest instead of crashing mid-load.
         """
         store_path = Path(store_dir)
+        # The cache can exist without a store when the first ingest failed. A
+        # missing cache is normal for legacy stores and treated as empty.
+        self.embedding_cache.load(store_path)
         chunks_file = store_path / "chunks.pkl"
         if not chunks_file.exists():
             return False
@@ -374,7 +377,4 @@ class HybridSearcher:
             self.semantic.load(store_path)
         if (store_path / "bm25.pkl").exists():
             self.bm25.load(store_path)
-        # A missing embedding cache is normal for legacy stores; treat it as
-        # empty so the next synchronization re-embeds into the cache.
-        self.embedding_cache.load(store_path)
         return True

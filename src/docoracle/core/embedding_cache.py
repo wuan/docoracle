@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+# Misses are embedded and cached in groups so a failure keeps earlier results.
+EMBED_BATCH_SIZE = 32
 CACHE_FILENAME = "embedding_cache.pkl"
 
 
@@ -134,7 +136,8 @@ def embed_with_cache(
 
     Duplicate misses within a run are deduplicated before calling ``embed_fn``.
     With ``force=True`` existing cache entries are ignored and all current
-    texts are embedded, updating the cache with the returned vectors.
+    texts are embedded, updating the cache with the returned vectors. If
+    ``embed_fn`` fails, vectors from earlier batches remain in ``cache``.
     """
     if not texts:
         return EmbeddingResult(vectors=[], embedded_chunks=0, embedded_texts=0, cache_hits=0)
@@ -156,9 +159,11 @@ def embed_with_cache(
     embedded_keys: set[str] = set()
 
     def _embed_keys(keys_to_embed: list[str]) -> None:
+        for start in range(0, len(keys_to_embed), EMBED_BATCH_SIZE):
+            _embed_batch(keys_to_embed[start : start + EMBED_BATCH_SIZE])
+
+    def _embed_batch(keys_to_embed: list[str]) -> None:
         nonlocal dimension
-        if not keys_to_embed:
-            return
         batch_texts = [text_by_key[key] for key in keys_to_embed]
         returned = embed_fn(batch_texts)
         if len(returned) != len(batch_texts):
