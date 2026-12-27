@@ -7,10 +7,12 @@ parser.
 
 import asyncio
 from decimal import Decimal
+from json import dumps
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import requests
 from pydantic import BaseModel, Field
 from pydantic_ai.usage import RequestUsage
 
@@ -709,3 +711,81 @@ class TestEngineRelatedChunksUsage:
         assert collector.summary.embedding_tokens == 0
         assert collector.summary.requests_count == 0
         assert collector.summary.cost_usd == Decimal(0)
+
+
+# =============================================================================
+# EMBEDDING REQUESTS
+# =============================================================================
+
+
+class _EmbeddingAPI:
+    """Fake ``requests.post`` answering with the scripted statuses, then 200."""
+
+    def __init__(self, *script, rejects: str | None = None, headers=None):
+        self.script = list(script)
+        self.rejects = rejects
+        self.headers = headers or {}
+        self.payloads: list[dict] = []
+
+    def __call__(self, url, headers=None, json=None, timeout=None):
+        self.payloads.append(json)
+        outcome = self.script.pop(0) if self.script else 200
+        if isinstance(outcome, Exception):
+            raise outcome
+        response = requests.Response()
+        response.status_code = 422 if self.rejects in json else outcome
+        response.headers.update(self.headers)
+        texts = json.get("input", json.get("inputs"))
+        count = len(texts) if isinstance(texts, list) else 1
+        response._content = dumps({"data": [{"embedding": [1.0]}] * count}).encode()
+        return response
+
+
+@pytest.fixture
+def embed_api(monkeypatch):
+    def install(*script, **kwargs):
+        api = _EmbeddingAPI(*script, **kwargs)
+        api.sleeps = []
+        monkeypatch.setattr("docoracle.api.structured_llm_client.requests.post", api)
+        monkeypatch.setattr("docoracle.api.structured_llm_client.time.sleep", api.sleeps.append)
+        return api
+
+    return install
+
+
+class TestEmbeddingRequests:
+    def test_batch_uses_standard_input_field(self, mock_config, embed_api):
+        api = embed_api()
+        assert len(_make_client(mock_config).embed(["a", "b"])) == 2
+        assert [set(p) for p in api.payloads] == [{"model", "input"}]
+
+    def test_batch_falls_back_to_inputs_as_a_batch(self, mock_config, embed_api):
+        api = embed_api(rejects="input")
+        assert len(_make_client(mock_config).embed(["a", "b"])) == 2
+        assert [p.get("inputs") for p in api.payloads] == [None, ["a", "b"]]
+
+    @pytest.mark.parametrize("failure", [429, 503, requests.ConnectionError(), requests.Timeout()])
+    def test_transient_failures_are_retried_with_backoff(self, mock_config, embed_api, failure):
+        api = embed_api(failure, failure)
+        assert len(_make_client(mock_config).embed(["a", "b"])) == 2
+        assert api.sleeps == [1.0, 2.0]
+
+    def test_retry_after_header_is_honored_and_capped(self, mock_config, embed_api):
+        api = embed_api(429, headers={"Retry-After": "7"})
+        _make_client(mock_config).embed(["a"])
+        assert api.sleeps == [7.0]
+        api = embed_api(429, headers={"Retry-After": "9999"})
+        _make_client(mock_config).embed(["a"])
+        assert api.sleeps == [60.0]
+
+    def test_gives_up_after_limited_attempts(self, mock_config, embed_api):
+        api = embed_api(*[429] * 10)
+        with pytest.raises(requests.HTTPError):
+            _make_client(mock_config).embed(["a", "b"])
+        assert len(api.payloads) == 5
+
+    def test_client_errors_are_not_retried(self, mock_config, embed_api):
+        api = embed_api(401)
+        with pytest.raises(requests.HTTPError):
+            _make_client(mock_config).embed(["a", "b"])
+        assert len(api.payloads) == 1

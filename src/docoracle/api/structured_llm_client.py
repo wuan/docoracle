@@ -41,6 +41,20 @@ from docoracle.core.usage import (
     record_model_usage,
 )
 
+_MAX_ATTEMPTS = 5
+_MAX_RETRY_DELAY = 60.0
+_RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+
+def _retry_delay(attempt: int, response: requests.Response | None) -> float:
+    """Return the seconds to wait, honoring a numeric ``Retry-After`` header."""
+    if response is not None:
+        try:
+            return min(max(float(response.headers["Retry-After"]), 0.0), _MAX_RETRY_DELAY)
+        except (KeyError, ValueError):
+            pass
+    return float(2**attempt)
+
 
 def _model_name(value: str) -> str:
     """Strip any ``provider:`` prefix from a model identifier.
@@ -425,11 +439,6 @@ class StructuredLLMClient:
                     for t in texts
                 ]
             raise
-        except requests.RequestException:
-            # Network issues: fall back to single embedding
-            return [
-                self._embed_single(t, model or self.embedding_model, collector)[0] for t in texts
-            ]
 
     def embed_batch(
         self,
@@ -458,17 +467,36 @@ class StructuredLLMClient:
             raw_usage = cast(dict[str, Any], data).get("usage")
         record_embedding_usage(collector, raw_usage, model=model, api_url=self.api_url)
 
+    def _post_embeddings(self, payload: dict[str, Any]) -> requests.Response:
+        """POST to the embeddings endpoint, retrying rate limits and transient failures."""
+        attempt = 0
+        while True:
+            is_last = attempt == _MAX_ATTEMPTS - 1
+            response: requests.Response | None = None
+            try:
+                response = requests.post(
+                    f"{self.api_url}/embeddings",
+                    headers=self._headers(),
+                    json=payload,
+                    timeout=self.timeout,
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                if is_last:
+                    raise
+            else:
+                if is_last or response.status_code not in _RETRY_STATUS_CODES:
+                    return response
+            time.sleep(_retry_delay(attempt, response))
+            attempt += 1
+
     def _embed_single(
         self,
         text: str,
         model: str,
         collector: UsageCollector | None = None,
     ) -> list[list[float]]:
-        url = f"{self.api_url}/embeddings"
         for payload in ({"model": model, "input": text}, {"model": model, "inputs": text}):
-            response = requests.post(
-                url, headers=self._headers(), json=payload, timeout=self.timeout
-            )
+            response = self._post_embeddings(payload)
             if response.status_code == 422 and payload.get("input") is not None:
                 continue
             response.raise_for_status()
@@ -490,11 +518,8 @@ class StructuredLLMClient:
         model: str,
         collector: UsageCollector | None = None,
     ) -> list[list[float]]:
-        url = f"{self.api_url}/embeddings"
-        for payload in ({"model": model, "inputs": texts}, {"model": model, "input": texts}):
-            response = requests.post(
-                url, headers=self._headers(), json=payload, timeout=self.timeout
-            )
+        for payload in ({"model": model, "input": texts}, {"model": model, "inputs": texts}):
+            response = self._post_embeddings(payload)
             if response.status_code == 422 and payload.get("input") is not None:
                 continue
             response.raise_for_status()
@@ -508,7 +533,7 @@ class StructuredLLMClient:
             if isinstance(embeddings[0], dict):
                 return [item["embedding"] for item in embeddings]
             return embeddings
-        raise ValueError("Embedding endpoint rejected both 'inputs' and 'input' payload shapes")
+        raise ValueError("Embedding endpoint rejected both 'input' and 'inputs' payload shapes")
 
 
 def _event_to_text(event: Any) -> str:
