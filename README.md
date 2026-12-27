@@ -352,6 +352,22 @@ Options:
 
 Prints a usage/cost summary and records the request in SQLite with `source="cli"`.
 
+### `eval-retrieval`
+
+```bash
+docoracle eval-retrieval QUESTIONS [OPTIONS]
+
+Arguments:
+  QUESTIONS  YAML file with questions and the pages that answer them
+
+Options:
+  --k INTEGER                         Number of chunks to retrieve (default from config)
+  --retrieval [hybrid|semantic|bm25]  Retrieval mode (default from config: hybrid)
+```
+
+Reports at which rank each expected page is found. See
+[Retrieval evaluation](#retrieval-evaluation) for the file format.
+
 ### `info`
 
 ```bash
@@ -992,6 +1008,26 @@ MCP_ROUTING_EVAL_THRESHOLD=0.95 pytest evals/
 CI runs the evaluation suite only on pushes to `main`, never on pull requests,
 using the `LLM_API_KEY` repository secret. A missing secret fails the
 `routing-eval` job with an explicit configuration error.
+
+### Retrieval evaluation
+
+To check whether retrieval finds the right pages in your own documentation, list
+questions with the pages that answer them:
+
+```yaml
+- question: How often does the pump run?
+  pages: [garden/modules/ROOT/pages/watering.adoc]  # component/source file
+```
+
+```bash
+docoracle eval-retrieval data/retrieval_eval.yaml                   # configured mode
+docoracle eval-retrieval data/retrieval_eval.yaml --retrieval bm25  # offline
+```
+
+The report shows the rank of the first chunk from an expected page and lists
+misses. It only reads the existing store. `hybrid` and `semantic` send each
+question to the embedding service. Git ignores `data/`, so questions about
+private documentation stay local.
 
 ## License
 

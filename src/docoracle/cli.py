@@ -11,6 +11,7 @@ import click
 from dotenv import load_dotenv
 
 from docoracle.api.structured_llm_client import StructuredLLMClient
+from docoracle.backends.engine import QAEngine
 from docoracle.backends.factory import create_answer_backend
 from docoracle.backends.mcp import MCPRoutingCatalog, MCPToolsetManager, build_mcp_toolsets
 from docoracle.backends.protocol import AnswerBackend
@@ -34,6 +35,7 @@ from docoracle.core.tracing import (
     tracing_session,
 )
 from docoracle.core.usage import UsageCollector, UsageSummary, format_usage, summary_from_dict
+from docoracle.retrieval_eval import evaluate, load_cases, render
 
 # Load environment variables from .env file
 load_dotenv()
@@ -602,6 +604,36 @@ def search(
         click.echo(f"  Link: {chunk.get_link()}")
         click.echo(f"  Text: {chunk.text[:200]}...")
     click.echo(f"\n{format_usage(collector.summary)}")
+
+
+@cli.command("eval-retrieval")
+@click.argument("questions", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--k", type=click.IntRange(min=1), help="Number of chunks to retrieve")
+@click.option(
+    "--retrieval",
+    type=click.Choice(["hybrid", "semantic", "bm25"]),
+    help="Retrieval mode (default from config: hybrid)",
+)
+@click.pass_context
+def eval_retrieval(
+    ctx: click.Context, questions: Path, k: int | None, retrieval: str | None
+) -> None:
+    """Check whether retrieval finds the expected page of each question.
+
+    QUESTIONS is a YAML list of entries with a "question" and the "pages"
+    (component/source file) that answer it. The store is only read; the hybrid
+    and semantic modes send each question to the embedding service.
+    """
+    config_path = ctx.obj["config"]  # type: ignore[arg-type]
+    config = _get_pydantic_config(config_path)
+    cases = load_cases(questions)
+    searcher = HybridSearcher()
+    if not searcher.load(config.vector_store.path):
+        raise click.ClickException("No store found. Run 'ingest' first.")
+    engine = QAEngine(searcher, StructuredLLMClient(config_path), config=config)
+    mode = retrieval or config.retrieval.mode
+    k = k or config.retrieval.top_k
+    click.echo(render(evaluate(engine, cases, mode, k), mode, k))
 
 
 @cli.command()
