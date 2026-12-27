@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -311,11 +312,24 @@ class RequestStore:
         conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
+    @staticmethod
+    def _enable_wal(conn: sqlite3.Connection) -> None:
+        """Switch to WAL mode, retrying because SQLite ignores the busy timeout here."""
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= SCHEMA_VERSION:
             return
-        conn.execute("PRAGMA journal_mode = WAL")
+        self._enable_wal(conn)
         if version == 0:
             conn.executescript(SCHEMA_SQL)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(requests)")}

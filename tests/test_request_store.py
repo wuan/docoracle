@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -519,3 +520,19 @@ def test_concurrent_writers_append_without_loss(tmp_path: Path) -> None:
     rows = _rows(db_path)
     assert len(rows) == 100
     assert {row["request_text"] for row in rows} == {f"query-{i}" for i in range(100)}
+
+
+def test_first_write_waits_for_another_connection(tmp_path: Path) -> None:
+    db_path = tmp_path / "requests.db"
+    other = sqlite3.connect(db_path, check_same_thread=False)
+    other.execute("CREATE TABLE other (x)")
+    other.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.3, other.rollback)
+    release.start()
+
+    try:
+        assert RequestStore(db_path).record(kind="search", source="cli")
+    finally:
+        release.join()
+        other.close()
+    assert len(_rows(db_path)) == 1
