@@ -8,6 +8,7 @@ HTTP server can select it without knowing its concrete type.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ..api.structured_llm_client import StructuredLLMClient
@@ -152,8 +153,9 @@ class QAEngine:
     ) -> dict[str, Any]:
         """Async version of :meth:`ask_detailed`."""
         active_collector = collector if collector is not None else UsageCollector()
-        mode, results = self._retrieve(
-            question, module, component, version, k, retrieval, active_collector
+        # Retrieval makes a blocking HTTP call for the query embedding.
+        mode, results = await asyncio.to_thread(
+            self._retrieve, question, module, component, version, k, retrieval, active_collector
         )
         context = self._build_context([r.chunk for r in results])
         response = await self._generate_answer_async(question, context, active_collector)

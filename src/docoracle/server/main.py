@@ -22,7 +22,12 @@ from docoracle.backends.mcp import MCPRoutingCatalog, MCPToolsetManager, build_m
 from docoracle.backends.protocol import AnswerBackend
 from docoracle.core.config import Config, get_config
 from docoracle.core.hybrid_searcher import VALID_MODES, HybridSearcher, read_store_version
-from docoracle.core.ingestion import IngestionError, NoDocumentsError
+from docoracle.core.ingestion import (
+    IngestionError,
+    IngestResult,
+    NoDocumentsError,
+    prepare_ingest_searcher,
+)
 from docoracle.core.ingestion import ingest as ingest_store
 from docoracle.core.loader import AntoraLoader
 from docoracle.core.request_store import RequestStore
@@ -68,6 +73,7 @@ _state: ServerState | None = None
 _llm_client: StructuredLLMClient | None = None
 _config: Config | None = None
 _mcp_manager: MCPToolsetManager | None = None
+_ingest_lock = asyncio.Lock()
 _reload_lock: asyncio.Lock | None = None
 _reload_lock_loop: asyncio.AbstractEventLoop | None = None
 
@@ -237,17 +243,34 @@ async def _get_state(config_path: str = DEFAULT_CONFIG_PATH) -> ServerState:
         return updated
 
 
-async def _update_state_marker(searcher: HybridSearcher, marker_id: str | None) -> None:
-    """Record the marker written by an in-process HTTP ingest."""
+async def _publish_ingested_state(searcher: HybridSearcher, config: Config) -> None:
+    """Serve ``searcher`` from now on, together with the marker its ingest wrote."""
     global _state
+    try:
+        marker_id = read_store_version(config.vector_store.path)
+    except Exception:
+        logger.exception(
+            "Failed to read store version marker after ingest at %s", config.vector_store.path
+        )
+        marker_id = None
     async with _lock_for_current_loop():
-        current = _state
-        if current is not None and current.searcher is searcher:
-            _state = ServerState(
-                searcher=current.searcher,
-                backend=current.backend,
-                marker_id=marker_id,
-            )
+        backend = _new_backend(searcher, DEFAULT_CONFIG_PATH)
+        _state = ServerState(searcher=searcher, backend=backend, marker_id=marker_id)
+
+
+async def _ingest_into_live_store(config: Config, **ingest_kwargs: Any) -> IngestResult:
+    """Run one ingest in a worker thread and publish its result.
+
+    Ingests are serialized. They work on a copy, so requests keep using the
+    current snapshot until the new one is complete.
+    """
+    async with _ingest_lock:
+        state = await _get_state()
+        searcher = prepare_ingest_searcher(state.searcher, config.retrieval.bm25)
+        result = await asyncio.to_thread(ingest_store, searcher=searcher, **ingest_kwargs)
+        if result.store_updated:
+            await _publish_ingested_state(searcher, config)
+        return result
 
 
 # Models
@@ -598,8 +621,6 @@ async def ingest(
 
     with request_trace("ingest", "http") as trace:
         _retain_request_trace(http_request, trace)
-        state = await _get_state()
-        searcher = state.searcher
         loader = AntoraLoader(
             request.antora_root,
             disabled_sources=config.sources.disabled_sources,
@@ -621,10 +642,10 @@ async def ingest(
             return llm_client.embed_batch(texts, batch_size=32, collector=collector)
 
         try:
-            result = ingest_store(
+            result = await _ingest_into_live_store(
+                config,
                 loader=loader,
                 store_dir=store_path,
-                searcher=searcher,
                 embed_fn=_embed,
                 model=config.embedding.model,
                 chunk_size=chunk_size,
@@ -680,12 +701,6 @@ async def ingest(
             raise
 
         duration_ms = (time.perf_counter() - start) * 1000
-        try:
-            marker_id = read_store_version(store_path)
-        except Exception:
-            logger.exception("Failed to read store version marker after ingest at %s", store_path)
-        else:
-            await _update_state_marker(searcher, marker_id)
         details.update(
             {
                 "added": result.added,
@@ -853,7 +868,8 @@ async def search(request: SearchRequest, http_request: Request = None):  # type:
 
         start = time.perf_counter()
         try:
-            results = backend.get_related_chunks(
+            results = await asyncio.to_thread(
+                backend.get_related_chunks,
                 request.text,
                 k=request.k,
                 collector=collector,

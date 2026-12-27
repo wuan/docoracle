@@ -470,10 +470,11 @@ def test_server_ingest_respects_configured_disabled_sources(
         ),
     )
     monkeypatch.setattr(server_main, "StructuredLLMClient", FakeServerLLM)
+    monkeypatch.setattr(server_main, "_llm_client", object())
 
     client = TestClient(app)
     response = client.post("/ingest", json={"antora_root": str(site)})
 
     assert response.status_code == 200, response.text
     assert response.json()["chunks_added"] > 0
-    assert {chunk.component for chunk in searcher.chunks} == {"comp-a"}
+    assert {chunk.component for chunk in server_main.get_searcher().chunks} == {"comp-a"}

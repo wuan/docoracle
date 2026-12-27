@@ -5,8 +5,10 @@ replaced with lightweight fakes so the tests exercise the HTTP layer only:
 request validation, response shapes, error mapping, and caching behavior.
 """
 
+import asyncio
 import json
 import sqlite3
+import threading
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -334,6 +336,10 @@ def test_ingest_synchronizes_store_and_updates_live_state(
         server_main.ServerState(searcher=searcher, backend=LiveBackend(searcher), marker_id=None),
     )
     monkeypatch.setattr(server_main, "StructuredLLMClient", FakeIngestLLM)
+    monkeypatch.setattr(server_main, "_llm_client", object())
+    monkeypatch.setattr(
+        server_main, "create_answer_backend", lambda searcher, *_, **__: LiveBackend(searcher)
+    )
     FakeIngestLLM.calls.clear()
 
     first = client.post("/ingest", json={"antora_root": str(component)})
@@ -453,6 +459,7 @@ def test_ingest_without_documents_returns_404(client: TestClient, fake_parts, mo
             return []
 
     monkeypatch.setattr(server_main, "AntoraLoader", EmptyLoader)
+    monkeypatch.setattr(server_main, "prepare_ingest_searcher", lambda searcher, _config: searcher)
     response = client.post("/ingest", json={"force": True})
     assert response.status_code == 404
 
@@ -1064,3 +1071,76 @@ def test_ui_returns_404_fallback_when_file_missing(client: TestClient, monkeypat
     response = client.get("/ui")
     assert response.status_code == 404
     assert "UI not found" in response.text
+
+
+# -----------------------------------------------------------------------------
+# Event loop stays responsive
+# -----------------------------------------------------------------------------
+
+
+def test_search_runs_off_the_event_loop(client: TestClient, fake_parts, monkeypatch):
+    calls: list[str] = []
+
+    def related(text, **kwargs):
+        calls.append(text)
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return []
+
+    monkeypatch.setattr(fake_parts.backend, "get_related_chunks", related)
+    assert client.post("/search", json={"text": "q"}).status_code == 200
+    assert calls == ["q"]
+
+
+def test_searches_use_old_store_until_concurrent_ingests_finish(tmp_path: Path, monkeypatch):
+    """A running ingest blocks neither searches nor their snapshot; ingests queue."""
+    component = _write_antora_component(tmp_path, {"a.adoc": "= A\n\nFIRSTTOKEN\n"})
+    config = Config()
+    config.vector_store.path = str(tmp_path / "store")
+    config.request_log.path = str(tmp_path / "requests.db")
+    config.retrieval.bm25.k1 = 1.1
+    embedding = threading.Event()
+    release = threading.Event()
+    active = 0
+
+    class SlowLLM(FakeIngestLLM):
+        def embed_batch(self, texts, batch_size: int = 32, collector=None):
+            nonlocal active
+            active += 1
+            assert active == 1
+            embedding.set()
+            assert release.wait(10)
+            active -= 1
+            return super().embed_batch(texts, batch_size, collector)
+
+    searcher = HybridSearcher()
+    monkeypatch.setattr(server_main, "_config", config)
+    monkeypatch.setattr(server_main, "_llm_client", object())
+    monkeypatch.setattr(server_main, "StructuredLLMClient", SlowLLM)
+    monkeypatch.setattr(
+        server_main, "create_answer_backend", lambda searcher, *_, **__: LiveBackend(searcher)
+    )
+    monkeypatch.setattr(
+        server_main,
+        "_state",
+        server_main.ServerState(searcher=searcher, backend=LiveBackend(searcher), marker_id=None),
+    )
+
+    async def scenario():
+        request = server_main.IngestRequest(antora_root=str(component))
+        ingests = [asyncio.create_task(server_main.ingest(request)) for _ in range(2)]
+        assert await asyncio.to_thread(embedding.wait, 10)
+        query = server_main.SearchRequest(text="FIRSTTOKEN", retrieval="bm25")
+        during = await server_main.search(query)
+        release.set()
+        results = await asyncio.gather(*ingests)
+        return during, results, await server_main.search(query)
+
+    during, results, after = asyncio.run(scenario())
+
+    assert during.results == []
+    assert [result.chunks_added for result in results] == [1, 0]
+    assert len(after.results) == 1
+    assert len(searcher) == 0
+    # The first ingest over HTTP applies the configured BM25 settings.
+    assert server_main.get_searcher().bm25.k1 == 1.1
