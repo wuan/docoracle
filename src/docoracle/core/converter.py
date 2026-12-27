@@ -81,7 +81,7 @@ def _convert_asciidoc_to_markdown_regex(content: str) -> str:
 
     # Convert inline links
     # AsciiDoc: https://url[text] -> [text](https://url)
-    content = re.sub(r"(\w+://[^\s\[]+)\[([^\]\n]*)\]", r"[\2](\1)", content)
+    content = re.sub(r"(\w\w*://[^\s\[]+)\[([^\]\n]*)\]", r"[\2](\1)", content)
 
     # Convert xref macros
     # AsciiDoc: xref:[module::]path/page.adoc[label]  -> [label](page)
