@@ -19,8 +19,9 @@ from ..core.usage import UsageCollector, UsageSummary
 class AnswerBackend(Protocol):
     """The interface the CLI and HTTP server depend on.
 
-    ``default_mode`` is a mutable retrieval mode used to honor a per-request
-    override without changing the backend's constructor.
+    ``default_mode`` is the retrieval mode used when a call does not pass
+    ``retrieval``. Backends are shared across requests, so per-request overrides
+    must be passed as an argument rather than assigned to it.
     """
 
     default_mode: str
@@ -56,9 +57,10 @@ class AnswerBackend(Protocol):
         text: str,
         k: int = 5,
         collector: UsageCollector | None = None,
+        retrieval: str | None = None,
         **filters: Any,
     ) -> list[ScoredChunk]:
-        """Return scored chunks related to ``text`` using the default mode."""
+        """Return scored chunks related to ``text`` (default mode unless overridden)."""
         ...
 
 

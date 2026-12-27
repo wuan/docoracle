@@ -714,10 +714,11 @@ class QAAgent:
         text: str,
         k: int = 5,
         collector: UsageCollector | None = None,
+        retrieval: str | None = None,
         **filters: Any,
     ) -> list[ScoredChunk]:
-        """Return chunks related to ``text`` using the default retrieval mode."""
-        mode = self.default_mode
+        """Return chunks related to ``text`` (default mode unless overridden)."""
+        mode = self._resolve_mode(retrieval)
         query_embedding: list[float] | None = None
         if mode in ("hybrid", "semantic"):
             embedding_query = prepare_query_for_embedding(

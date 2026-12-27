@@ -847,9 +847,6 @@ async def search(request: SearchRequest, http_request: Request = None):  # type:
             "retrieval": retrieval,
         }
 
-        if retrieval:
-            backend.default_mode = retrieval
-
         filters = {}
         if request.module:
             filters["module"] = request.module
@@ -860,6 +857,7 @@ async def search(request: SearchRequest, http_request: Request = None):  # type:
                 request.text,
                 k=request.k,
                 collector=collector,
+                retrieval=retrieval,
                 **filters,
             )
         except Exception as exc:

@@ -531,11 +531,13 @@ def search(
             toolsets=toolsets,
             mcp_catalog=catalog,
         )
-        # Override the backend's default mode if the user passed --retrieval.
-        if retrieval:
-            backend.default_mode = retrieval
         return await asyncio.to_thread(
-            backend.get_related_chunks, text, k=k, collector=collector, **filters
+            backend.get_related_chunks,
+            text,
+            k=k,
+            collector=collector,
+            retrieval=retrieval,
+            **filters,
         )
 
     with request_trace("search", "cli") as trace:

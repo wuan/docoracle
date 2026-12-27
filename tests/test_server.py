@@ -84,9 +84,9 @@ class FakeBackend:
             )
         return dict(self.ask_result, **kwargs)
 
-    def get_related_chunks(self, text: str, k: int = 5, collector=None, **filters):
-        self.related_calls.append({"text": text, "k": k, **filters})
-        if collector is not None and self.default_mode != "bm25":
+    def get_related_chunks(self, text: str, k: int = 5, collector=None, retrieval=None, **filters):
+        self.related_calls.append({"text": text, "k": k, "retrieval": retrieval, **filters})
+        if collector is not None and (retrieval or self.default_mode) != "bm25":
             collector.add_usage(
                 phase="embedding",
                 model="mistral-embed",
@@ -239,8 +239,8 @@ class LiveBackend:
         self.searcher = searcher
         self.default_mode = "hybrid"
 
-    def get_related_chunks(self, text: str, k: int = 5, collector=None, **filters):
-        mode = self.default_mode
+    def get_related_chunks(self, text: str, k: int = 5, collector=None, retrieval=None, **filters):
+        mode = retrieval or self.default_mode
         return self.searcher.search(
             query=text,
             query_embedding=[0.0, 0.0, 0.0, 0.0] if mode != "bm25" else None,
@@ -619,13 +619,23 @@ def test_search_rejects_invalid_retrieval_mode(client: TestClient):
     assert response.status_code == 422
 
 
-def test_search_sets_backend_mode_and_module_filter(client: TestClient, fake_parts):
+def test_search_passes_mode_and_module_filter(client: TestClient, fake_parts):
     response = client.post(
         "/search", json={"text": "q", "k": 3, "retrieval": "bm25", "module": "nav"}
     )
     assert response.status_code == 200
-    assert fake_parts.backend.default_mode == "bm25"
-    assert fake_parts.backend.related_calls == [{"text": "q", "k": 3, "module": "nav"}]
+    assert fake_parts.backend.related_calls == [
+        {"text": "q", "k": 3, "retrieval": "bm25", "module": "nav"}
+    ]
+
+
+def test_search_mode_override_does_not_leak_into_later_requests(client: TestClient, fake_parts):
+    client.post("/search", json={"text": "q", "retrieval": "bm25"})
+    assert fake_parts.backend.default_mode == "hybrid"
+
+    response = client.post("/search", json={"text": "q"})
+    assert response.json()["usage"]["embedding_tokens"] == 9
+    assert fake_parts.backend.related_calls[-1]["retrieval"] is None
 
 
 # -----------------------------------------------------------------------------

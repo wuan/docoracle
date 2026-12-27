@@ -103,6 +103,15 @@ def test_engine_satisfies_protocol() -> None:
     assert engine.default_mode == "hybrid"
 
 
+def test_engine_chunk_search_mode_override_is_per_call() -> None:
+    engine = QAEngine(_searcher(), _LLM(), config=Config())
+    with patch.object(engine.searcher, "search", return_value=[]) as search:
+        engine.get_related_chunks("alpha", retrieval="bm25")
+        engine.get_related_chunks("alpha")
+    assert [call.kwargs["mode"] for call in search.call_args_list] == ["bm25", "hybrid"]
+    assert search.call_args_list[0].kwargs["filters"] is None
+
+
 def test_agent_satisfies_protocol() -> None:
     with patch("docoracle.backends.agent.resolve_api_key", return_value="test-key"):
         agent = QAAgent(_searcher(), llm_client=_LLM(), config=Config())

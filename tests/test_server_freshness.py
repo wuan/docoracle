@@ -67,12 +67,12 @@ class BoundBackend:
         self.searcher = searcher
         self.default_mode = "hybrid"
 
-    def get_related_chunks(self, text: str, k: int = 5, collector=None, **filters):
+    def get_related_chunks(self, text: str, k: int = 5, collector=None, retrieval=None, **filters):
         return self.searcher.search(
             query=text,
             k=k,
             filters=filters or None,
-            mode=self.default_mode,
+            mode=retrieval or self.default_mode,
         )
 
     async def ask_detailed_async(self, question: str, **kwargs: Any) -> dict[str, Any]:

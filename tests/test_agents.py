@@ -636,6 +636,17 @@ class TestQAAgentParity:
         assert call["k"] == 2
         assert call["filters"] == {"module": "m"}
 
+    def test_get_related_chunks_retrieval_overrides_default_mode(
+        self, mock_searcher: MockSearcher, mock_llm_client: MockLLMClient
+    ) -> None:
+        qa = _make_agent(mock_searcher, mock_llm_client)
+
+        qa.get_related_chunks("q", retrieval="bm25")
+        qa.get_related_chunks("q")
+
+        assert [call["mode"] for call in mock_searcher.calls] == ["bm25", "hybrid"]
+        assert not mock_searcher.calls[0]["filters"]
+
 
 # =============================================================================
 # FACTORY
