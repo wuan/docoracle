@@ -915,7 +915,7 @@ def convert_to_ssh(git_url: str) -> str:
 @cli.command()
 @click.option("--host", default="0.0.0.0", help="Host to bind to")
 @click.option("--port", default=8000, type=int, help="Port to listen on")
-@click.option("--reload", is_flag=True, default=True, help="Enable auto-reload")
+@click.option("--reload/--no-reload", default=False, help="Auto-reload on code changes")
 @click.option("--debug", is_flag=True, help="Enable debug logging (also enabled by global --debug)")
 @click.pass_context
 def serve(

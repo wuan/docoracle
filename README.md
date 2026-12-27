@@ -123,6 +123,7 @@ This will:
 # Using CLI
 docoracle serve
 docoracle serve --host 0.0.0.0 --port 8080
+docoracle serve --reload  # restart on code changes (development)
 
 # Or directly
 python -m docoracle.cli serve

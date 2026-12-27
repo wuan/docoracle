@@ -1144,3 +1144,22 @@ def test_searches_use_old_store_until_concurrent_ingests_finish(tmp_path: Path, 
     assert len(searcher) == 0
     # The first ingest over HTTP applies the configured BM25 settings.
     assert server_main.get_searcher().bm25.k1 == 1.1
+
+
+@pytest.mark.parametrize(("args", "expected"), [([], False), (["--reload"], True)])
+def test_reload_is_opt_in(monkeypatch, args, expected):
+    import uvicorn
+    from click.testing import CliRunner
+
+    from docoracle.cli import cli
+    from docoracle.server import __main__ as server_entry
+
+    calls: list[bool] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *_, **kwargs: calls.append(kwargs["reload"]))
+    monkeypatch.setenv("DOCORACLE_CONFIG_PATH", "unused.yaml")
+    monkeypatch.setattr("sys.argv", ["docoracle-server", *args])
+
+    server_entry.main()
+    assert CliRunner().invoke(cli, ["serve", *args]).exit_code == 0
+
+    assert calls == [expected, expected]

@@ -11,7 +11,12 @@ def main():
     parser = argparse.ArgumentParser(description="DocOracle Server")
     parser.add_argument("--host", default="0.0.0.0", help="Host to bind to")
     parser.add_argument("--port", default=8000, type=int, help="Port to listen on")
-    parser.add_argument("--reload", action="store_true", default=True, help="Enable auto-reload")
+    parser.add_argument(
+        "--reload",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Auto-reload on code changes",
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     args = parser.parse_args()
 
