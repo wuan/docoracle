@@ -26,6 +26,16 @@ from .models import Chunk, Document
 # tiktoken encoders are not cheap to construct; share one per encoding name.
 _ENCODER_CACHE: dict[str, Any] = {}
 
+# Only real HTML tags are markup; ``<password>``, ``List<String>``, and
+# comparisons like ``x < 5`` are text.
+_HTML_TAG_RE = re.compile(
+    r"<!--.*?-->|</?(?:a|abbr|b|blockquote|br|caption|center|cite|code|col|colgroup|dd|del|"
+    r"details|div|dl|dt|em|figcaption|figure|font|h[1-6]|hr|i|iframe|img|ins|kbd|li|mark|ol|p|"
+    r"pre|q|s|samp|small|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|"
+    r"tt|u|ul|var)(?:\s[^<>\n]*)?/?>",
+    re.IGNORECASE | re.DOTALL,
+)
+
 
 def derive_chunk_id(
     *,
@@ -181,7 +191,7 @@ class Chunker:
         content = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", content)
 
         # HTML tags — drop entirely.
-        content = re.sub(r"<[^>]+>", " ", content)
+        content = _HTML_TAG_RE.sub(" ", content)
 
         # Image syntax — replace with placeholder so we know something was there.
         content = re.sub(r"!\[[^\]]*\]\([^)]+\)", " [image] ", content)

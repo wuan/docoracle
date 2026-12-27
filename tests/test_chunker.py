@@ -1018,3 +1018,15 @@ def test_duplicate_generated_chunk_ids_raise_clear_error():
     )
     with pytest.raises(ValueError, match="Duplicate chunk_id"):
         chunker.chunk_document(document)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("if x < 5 stop.\n\nMiddle.\n\nif y > 3 go", "if x < 5 stop.\n\nMiddle.\n\nif y > 3 go"),
+        ("login <username> with List<String>", "login <username> with List<String>"),
+        ('a <span class="x">b</span><br/>c <!-- note\n --> d', "a b c d"),
+    ],
+)
+def test_clean_markdown_removes_only_html_tags(text: str, expected: str):
+    assert Chunker()._clean_markdown(text) == expected
